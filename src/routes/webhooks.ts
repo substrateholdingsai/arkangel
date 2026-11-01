@@ -81,25 +81,22 @@ webhooks.post('/whatsapp', async (c) => {
   const telnyxPubKey = c.env.TELNYX_WEBHOOK_PUBLIC_KEY;
 
   if (telnyxSig || telnyxTs) {
-    if (telnyxPubKey) {
-      if (!telnyxSig || !telnyxTs) return c.json({ error: 'missing_signature' }, 401);
-      const valid = await verifyEd25519(telnyxPubKey, telnyxSig, telnyxTs, raw);
-      if (!valid) {
-        logger.warn('Firma Ed25519 de Telnyx WhatsApp inválida');
-        return c.json({ error: 'invalid_signature' }, 401);
-      }
+    if (!telnyxPubKey) return c.json({ error: 'webhook_not_configured' }, 503);
+    if (!telnyxSig || !telnyxTs) return c.json({ error: 'missing_signature' }, 401);
+    const valid = await verifyEd25519(telnyxPubKey, telnyxSig, telnyxTs, raw);
+    if (!valid) {
+      logger.warn('Firma Ed25519 de Telnyx WhatsApp inválida');
+      return c.json({ error: 'invalid_signature' }, 401);
     }
   } else {
-    // 2. Verificación HMAC-SHA256 si llega desde Meta Graph
     const appSecret = c.env.WHATSAPP_APP_SECRET;
-    if (appSecret) {
-      const signature = c.req.header('x-hub-signature-256');
-      if (!signature) return c.json({ error: 'missing_signature' }, 401);
-      const valid = await verifyWhatsAppSignature(appSecret, raw, signature);
-      if (!valid) {
-        logger.warn('Firma HMAC de Meta WhatsApp inválida');
-        return c.json({ error: 'invalid_signature' }, 401);
-      }
+    if (!appSecret) return c.json({ error: 'webhook_not_configured' }, 503);
+    const signature = c.req.header('x-hub-signature-256');
+    if (!signature) return c.json({ error: 'missing_signature' }, 401);
+    const valid = await verifyWhatsAppSignature(appSecret, raw, signature);
+    if (!valid) {
+      logger.warn('Firma HMAC de Meta WhatsApp inválida');
+      return c.json({ error: 'invalid_signature' }, 401);
     }
   }
 
@@ -113,15 +110,14 @@ webhooks.post('/telnyx', async (c) => {
   const raw = await c.req.text();
 
   const publicKey = c.env.TELNYX_WEBHOOK_PUBLIC_KEY;
-  if (publicKey) {
-    const signature = c.req.header('telnyx-signature-ed25519');
-    const timestamp = c.req.header('telnyx-timestamp');
-    if (!signature || !timestamp) return c.json({ error: 'missing_signature' }, 401);
-    const valid = await verifyEd25519(publicKey, signature, timestamp, raw);
-    if (!valid) {
-      logger.warn('Firma de Telnyx inválida');
-      return c.json({ error: 'invalid_signature' }, 401);
-    }
+  if (!publicKey) return c.json({ error: 'webhook_not_configured' }, 503);
+  const signature = c.req.header('telnyx-signature-ed25519');
+  const timestamp = c.req.header('telnyx-timestamp');
+  if (!signature || !timestamp) return c.json({ error: 'missing_signature' }, 401);
+  const valid = await verifyEd25519(publicKey, signature, timestamp, raw);
+  if (!valid) {
+    logger.warn('Firma de Telnyx inválida');
+    return c.json({ error: 'invalid_signature' }, 401);
   }
 
   const json = safeJson(raw);
@@ -170,14 +166,13 @@ webhooks.post('/cobre', async (c) => {
   const raw = await c.req.text();
 
   const webhookSecret = c.env.COBRE_WEBHOOK_SECRET;
-  if (webhookSecret) {
-    const sig = c.req.header('x-cobre-signature') ?? c.req.header('cobre-signature') ?? '';
-    if (!sig) return c.json({ error: 'missing_signature' }, 401);
-    const valid = await verifyCobreHmac(webhookSecret, raw, sig);
-    if (!valid) {
-      logger.warn('Firma HMAC de Cobre inválida');
-      return c.json({ error: 'invalid_signature' }, 401);
-    }
+  if (!webhookSecret) return c.json({ error: 'webhook_not_configured' }, 503);
+  const sig = c.req.header('x-cobre-signature') ?? c.req.header('cobre-signature') ?? '';
+  if (!sig) return c.json({ error: 'missing_signature' }, 401);
+  const valid = await verifyCobreHmac(webhookSecret, raw, sig);
+  if (!valid) {
+    logger.warn('Firma HMAC de Cobre inválida');
+    return c.json({ error: 'invalid_signature' }, 401);
   }
 
   const payment = parseCobreWebhook(safeJson(raw));
@@ -219,14 +214,13 @@ webhooks.post('/conekta', async (c) => {
   const raw = await c.req.text();
 
   const publicKey = c.env.CONEKTA_WEBHOOK_PUBLIC_KEY;
-  if (publicKey) {
-    const digest = c.req.header('digest') ?? c.req.header('DIGEST') ?? '';
-    if (!digest) return c.json({ error: 'missing_digest' }, 401);
-    const valid = await verifyConektaDigest(publicKey, raw, digest);
-    if (!valid) {
-      logger.warn('Firma RSA DIGEST de Conekta inválida');
-      return c.json({ error: 'invalid_digest' }, 401);
-    }
+  if (!publicKey) return c.json({ error: 'webhook_not_configured' }, 503);
+  const digest = c.req.header('digest') ?? c.req.header('DIGEST') ?? '';
+  if (!digest) return c.json({ error: 'missing_digest' }, 401);
+  const valid = await verifyConektaDigest(publicKey, raw, digest);
+  if (!valid) {
+    logger.warn('Firma RSA DIGEST de Conekta inválida');
+    return c.json({ error: 'invalid_digest' }, 401);
   }
 
   const parsedJson = safeJson(raw);
@@ -235,16 +229,18 @@ webhooks.post('/conekta', async (c) => {
     return c.json({ ok: true, ignored: true });
   }
 
-  // Resolver tenant por metadata.tenant_id o por CLABE en contracts
-  let tenantId: string | undefined;
   const rootObj = parsedJson as {
     data?: { object?: { metadata?: { tenant_id?: string } } };
   };
-  if (typeof rootObj?.data?.object?.metadata?.tenant_id === 'string') {
-    tenantId = rootObj.data.object.metadata.tenant_id;
-  }
+  // Resolver tenant por CLABE en contracts (fuente de verdad). El metadata.tenant_id
+  // sólo se acepta si coincide con la CLABE; nunca se confía ciegamente.
+  let tenantId: string | undefined;
+  const metadataTenantId =
+    typeof rootObj?.data?.object?.metadata?.tenant_id === 'string'
+      ? rootObj.data.object.metadata.tenant_id
+      : undefined;
 
-  if (!tenantId && payment.clabe) {
+  if (payment.clabe) {
     try {
       const row = await c.env.DB.prepare(
         'SELECT tenant_id FROM contracts WHERE clabe = ? ORDER BY updated_at DESC LIMIT 1'
@@ -255,6 +251,17 @@ webhooks.post('/conekta', async (c) => {
     } catch {
       /* fallback al tenant por defecto */
     }
+  }
+
+  if (metadataTenantId) {
+    if (tenantId && metadataTenantId !== tenantId) {
+      logger.warn('metadata.tenant_id no coincide con la CLABE: se rechaza', {
+        metadataTenantId,
+        clabeTenantId: tenantId,
+      });
+      return c.json({ error: 'tenant_mismatch' }, 403);
+    }
+    if (!tenantId) tenantId = metadataTenantId;
   }
 
   const ctx = await resolveTenantContext(c.env, tenantId ? { tenantId } : {});

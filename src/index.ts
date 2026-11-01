@@ -79,18 +79,20 @@ app.use('/api/*', async (c, next) => {
   await next();
   const origin = c.req.header('origin');
   const allowedOrigin = origin ? originPermitido(origin, c.env.APP_URL) : null;
-  if (allowedOrigin) {
+   if (allowedOrigin) {
     c.header('Access-Control-Allow-Origin', allowedOrigin);
     c.header('Access-Control-Allow-Credentials', 'true');
-  } else {
-    c.header('Access-Control-Allow-Origin', '*');
   }
-  c.header(
-    'Access-Control-Allow-Headers',
-    'Content-Type, Authorization, x-admin-token, x-intake-token, x-grok-bot-token, x-tenant-id, x-tenant-slug'
-  );
-  c.header('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
-  if (c.req.method === 'OPTIONS') return c.body(null, 204);
+  if (allowedOrigin) {
+    c.header(
+      'Access-Control-Allow-Headers',
+      'Content-Type, Authorization, x-admin-token, x-intake-token, x-grok-bot-token, x-tenant-id, x-tenant-slug'
+    );
+    c.header('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
+  }
+  if (c.req.method === 'OPTIONS') {
+    return allowedOrigin ? c.body(null, 204) : c.json({ error: 'origin_not_allowed' }, 403);
+  }
   return undefined;
 });
 

@@ -38,6 +38,7 @@ describe('Ark Commerce ↔ Arkangel E2E Integration Bridge', () => {
 
     const arkangelEnv = {
       ADMIN_TOKEN: 'secret_admin_token',
+      ARKANGEL_API_KEY: 'ark_secret_test',
       TELNYX_API_KEY: 'KEY_TELNYX_MOCK',
       TELNYX_WHATSAPP_FROM: '+15551234567',
       DRY_RUN: 'true',
@@ -97,7 +98,7 @@ describe('Ark Commerce ↔ Arkangel E2E Integration Bridge', () => {
     // 3. Simular el entorno de ark-commerce llamando a notificarArkangel
     const commerceEnv = {
       ARKANGEL: mockArkangelBinding,
-      ARKANGEL_ADMIN_TOKEN: 'arkangel_internal_service',
+      ARKANGEL_ADMIN_TOKEN: 'ark_secret_test',
     };
 
     // 4. Ejecutar el checkout notification exactamente como lo hace ark-commerce

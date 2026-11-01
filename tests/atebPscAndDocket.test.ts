@@ -427,6 +427,10 @@ describe('Conector ATEB Servicios PSC y Cuaderno Judicial NOM-151', () => {
     app.use('*', async (c, next) => {
       c.set('tenantId', 't_psc');
       c.set('user', { id: 'usr_1', email: 'test@garza.mx', role: 'admin' });
+      c.set('sesionNativa', {
+        user: { id: 'usr_1', email: 'test@garza.mx', fullName: 'Test', platformRole: 'super_admin' },
+        memberships: [],
+      });
       await next();
     });
     app.route('/api/v1/nom151', nom151);

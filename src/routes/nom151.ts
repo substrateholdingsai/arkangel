@@ -26,6 +26,7 @@ import {
 } from '../services/atebPscClient';
 import { generateCaseJudicialDocket, renderJudicialDocketHtml } from '../services/judicialDocket';
 import { verifyWormChain } from '../services/custodyWorm';
+import { resolverPrincipalDetallado } from '../auth/guards';
 import type { Env } from '../types/env';
 import type { AuthVars } from '../auth/middleware';
 
@@ -36,6 +37,8 @@ export const nom151 = new Hono<{ Bindings: Env; Variables: AuthVars }>();
  * Consulta la configuración de ATEB PSC del tenant.
  */
 nom151.get('/psc/settings', async (c) => {
+  const resuelto = await resolverPrincipalDetallado(c.env, c.req.raw, c.get('sesionNativa'));
+  if (!resuelto.principal) return c.json({ error: 'unauthorized' }, resuelto.status ?? 401);
   try {
     const ctx = await resolveTenantContextDeRequest(c.env, c.req.raw);
     const settings = await getTenantPscSettings(c.env, ctx.tenantId);
@@ -58,6 +61,8 @@ nom151.get('/psc/settings', async (c) => {
  * Guarda o actualiza credenciales y opciones de ATEB PSC del tenant.
  */
 nom151.post('/psc/settings', async (c) => {
+  const resuelto = await resolverPrincipalDetallado(c.env, c.req.raw, c.get('sesionNativa'));
+  if (!resuelto.principal) return c.json({ error: 'unauthorized' }, resuelto.status ?? 401);
   try {
     const ctx = await resolveTenantContextDeRequest(c.env, c.req.raw);
     const body = await c.req.json<Partial<TenantPscSettings>>();
@@ -85,6 +90,8 @@ nom151.post('/psc/settings', async (c) => {
  * Compila los datos completos del expediente judicial y de materialidad fiscal del caso.
  */
 nom151.get('/cases/:caseId/docket', async (c) => {
+  const resuelto = await resolverPrincipalDetallado(c.env, c.req.raw, c.get('sesionNativa'));
+  if (!resuelto.principal) return c.json({ error: 'unauthorized' }, resuelto.status ?? 401);
   const caseId = c.req.param('caseId');
   if (!caseId) {
     return c.json({ error: 'case_id_required', message: 'Identificador de caso requerido' }, 400);
@@ -109,6 +116,8 @@ nom151.get('/cases/:caseId/docket', async (c) => {
  * Renderiza el Cuaderno Judicial y de Materialidad en HTML listo para impresión o PDF oficial.
  */
 nom151.get('/cases/:caseId/docket/printable', async (c) => {
+  const resuelto = await resolverPrincipalDetallado(c.env, c.req.raw, c.get('sesionNativa'));
+  if (!resuelto.principal) return c.text('Unauthorized', 401);
   const caseId = c.req.param('caseId');
   if (!caseId) {
     return c.text('Identificador de caso requerido', 400);
@@ -137,6 +146,8 @@ nom151.get('/cases/:caseId/docket/printable', async (c) => {
  * Verifica matemáticamente la cadena de custodia WORM del caso.
  */
 nom151.get('/cases/:caseId/worm-chain', async (c) => {
+  const resuelto = await resolverPrincipalDetallado(c.env, c.req.raw, c.get('sesionNativa'));
+  if (!resuelto.principal) return c.json({ error: 'unauthorized' }, resuelto.status ?? 401);
   const caseId = c.req.param('caseId');
   if (!caseId) {
     return c.json({ error: 'case_id_required', message: 'Identificador de caso requerido' }, 400);
@@ -232,6 +243,8 @@ nom151.get('/:folio/document', async (c) => {
  * Consulta autenticada de constancias NOM-151 emitidas para un caso de cobranza.
  */
 nom151.get('/cases/:caseId', async (c) => {
+  const resuelto = await resolverPrincipalDetallado(c.env, c.req.raw, c.get('sesionNativa'));
+  if (!resuelto.principal) return c.json({ error: 'unauthorized' }, resuelto.status ?? 401);
   const caseId = c.req.param('caseId');
   if (!caseId) {
     return c.json({ error: 'case_id_required', message: 'Identificador de caso requerido' }, 400);
@@ -255,6 +268,8 @@ nom151.get('/cases/:caseId', async (c) => {
  * Emisión manual o asistida de una Constancia NOM-151 desde el expediente.
  */
 nom151.post('/cases/:caseId/issue', async (c) => {
+  const resuelto = await resolverPrincipalDetallado(c.env, c.req.raw, c.get('sesionNativa'));
+  if (!resuelto.principal) return c.json({ error: 'unauthorized' }, resuelto.status ?? 401);
   const caseId = c.req.param('caseId');
   if (!caseId) {
     return c.json({ error: 'case_id_required', message: 'Identificador de caso requerido' }, 400);

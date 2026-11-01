@@ -41,7 +41,6 @@ import {
   activarVersionRepep,
 } from '../services/repep';
 import { getTenantById, getTenantBySlug } from '../tenancy/repository';
-import { tenantDeEntorno } from '../tenancy/context';
 import type { Tenant } from '../tenancy/types';
 
 export const comunicacion = new Hono<{ Bindings: Env; Variables: AuthVars }>();
@@ -557,37 +556,9 @@ comunicacion.post('/comunicacion/send', async (c) => {
       found = await getTenantBySlug(env, tid);
     }
     if (!found) {
-      const now = new Date().toISOString();
-      const nombreTenant =
-        tid === 'temozonia'
-          ? 'Temozonia Carnes Ahumadas'
-          : tid === 'baakal'
-            ? 'Baakal Servicios Técnicos'
-            : tid === 'ark'
-              ? 'Ark Oficios'
-              : tid;
-      await env.DB.prepare(
-        `INSERT OR IGNORE INTO tenants (
-          id, slug, nombre, status, config_mode, razon_social, condusef_registro,
-          allowed_payment_domains, tz, send_window_start, send_window_end,
-          max_contacts_per_day, legal_monto_tolerancia_cents, legal_horario_en_respuestas,
-          rate_limit_rpm, dedupe_window_hours, score_amount_ceiling_cents,
-          agent_mode, agent_auto_threshold_cents, dry_run, cron_auto_fire, is_default,
-          created_at, updated_at
-        ) VALUES (
-          ?, ?, ?, 'active', 'db', ?, 'COMMERCE-2026',
-          'tiendas.arksystems.site', 'America/Merida', 8, 21,
-          5, 0, 0,
-          60, 24, 100000,
-          'auto', 50000, 0, 0, 0,
-          ?, ?
-        )`
-      )
-        .bind(tid, tid, nombreTenant, nombreTenant, now, now)
-        .run();
-      found = await getTenantById(env, tid);
+      return c.json({ error: 'tenant_not_found', tenant_id: tid }, 404);
     }
-    tenant = found ?? tenantDeEntorno(env);
+    tenant = found;
   } else {
     return tCtx.response;
   }

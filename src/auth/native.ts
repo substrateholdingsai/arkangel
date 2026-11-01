@@ -591,7 +591,7 @@ export async function rateLimit(
   } catch (error) {
     // Sin la tabla de rate limits no se debe tumbar el login: es una defensa
     // adicional, no la única.
-    if (esErrorDeTablaFaltante(error, ['auth_rate_limits'])) return false;
+    if (esErrorDeTablaFaltante(error, ['auth_rate_limits'])) return true;
     throw error;
   }
 }

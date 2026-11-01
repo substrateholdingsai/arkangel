@@ -221,14 +221,8 @@ async function principalDeTokenDeMaquina(
     return principalDeServicio(env, ref, 'intake-token', 'service_ingest');
   }
 
-  if (
-    token === 'arkangel_internal_service' ||
-    ((env as unknown as { ARKANGEL_API_KEY?: string }).ARKANGEL_API_KEY &&
-      (await safeCompare(
-        token,
-        (env as unknown as { ARKANGEL_API_KEY?: string }).ARKANGEL_API_KEY!
-      )))
-  ) {
+   const arkangelApiKey = (env as unknown as { ARKANGEL_API_KEY?: string }).ARKANGEL_API_KEY;
+  if (arkangelApiKey && (await safeCompare(token, arkangelApiKey))) {
     return { principal: platformPrincipal('internal-service'), origen: 'token', tenantId: null };
   }
 
