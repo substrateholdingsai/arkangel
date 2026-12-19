@@ -4,6 +4,15 @@ import type { Env } from '../types/env';
 export type ChannelName = Channel;
 
 /**
+ * Canales que pueden almacenarse en `tenant_channels` y configurarse desde el
+ * panel de settings. Incluye los canales de comunicación (whatsapp, sms,
+ * email) y los canales de solo esquema / pagos (cobre, conekta, voice) que
+ * admiten credenciales y verificación de webhook pero aún no tienen adaptador
+ * de envío en el motor de campañas.
+ */
+export type ChannelSetting = ChannelName | 'cobre' | 'conekta' | 'voice';
+
+/**
  * Credenciales propias de un tenant para un canal.
  *
  * La clave es el **canal** (`whatsapp` | `sms` | `email`), el mismo vocabulario
@@ -24,15 +33,30 @@ export interface ChannelOverride {
     phone_number_id?: string;
     template_name?: string;
     template_lang?: string;
+    webhook_secret?: string;
   };
   sms?: {
     api_key?: string;
     messaging_profile_id?: string;
     from_number?: string;
+    webhook_secret?: string;
   };
   email?: {
     api_key?: string;
     from_email?: string;
+    webhook_secret?: string;
+  };
+  cobre?: {
+    api_key?: string;
+    webhook_secret?: string;
+  };
+  conekta?: {
+    api_key?: string;
+    webhook_secret?: string;
+  };
+  voice?: {
+    webhook_secret?: string;
+    connection_id?: string;
   };
 }
 

@@ -359,7 +359,7 @@ function makeEnv(db: FakeOperatorD1): Env {
     LEGAL_MONTO_TOLERANCIA_CENTS: '0',
     LEGAL_HORARIO_EN_RESPUESTAS: 'false',
     /** Clave de prueba para cifrado de credenciales de canal en reposo. */
-    CHANNEL_CREDENTIALS_KEY: 'clave_de_prueba_cifrado_canales_0123456789abcdef',
+    CHANNEL_CREDENTIALS_KEY: btoa(String.fromCharCode(...new Uint8Array(32))),
   } as unknown as Env;
 }
 

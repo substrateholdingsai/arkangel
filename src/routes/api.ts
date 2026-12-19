@@ -26,6 +26,7 @@ import {
   type MembershipRole,
 } from '../auth/native';
 import type { Channel } from '../types/cobranza';
+import type { ChannelSetting } from '../channels/types';
 import type { Env } from '../types/env';
 import {
   etiquetaEstado,
@@ -62,8 +63,10 @@ import { getEnabledChannels, mergeChannelCredentials } from '../tenancy/channels
 import {
   listAllTenantChannels,
   saveTenantChannels,
+  type TenantChannelCredentials,
   type UpsertTenantChannelInput,
 } from '../tenancy/repository';
+import { reEncryptCredentials } from '../../scripts/re-encrypt-credentials';
 import { exigeTenant } from '../auth/guards';
 import { exigePrincipalConScope } from './guard';
 import { tenantContextDeRequest } from './tenant';
@@ -1611,48 +1614,57 @@ api.delete('/tenant/members/:userId', async (c) => {
  * y configurar su identificador de enrutado (`phone_number_id`, `messaging_profile_id`,
  * dominio receptor) y remitente propio.
  */
-function buildNormalizedChannelConfigs(rows: Awaited<ReturnType<typeof listAllTenantChannels>>) {
+function credencialesDeCanal(credenciales: TenantChannelCredentials | null, canal: string) {
+  return (credenciales ?? {})[canal as keyof TenantChannelCredentials] as
+    | Record<string, unknown>
+    | undefined;
+}
+
+export function buildNormalizedChannelConfigs(
+  rows: Awaited<ReturnType<typeof listAllTenantChannels>>
+): Array<{
+  channel: string;
+  status: 'active' | 'inactive';
+  provider_account_id: string;
+  template_name: string;
+  from_number: string;
+  from_address: string;
+  has_api_key: boolean;
+  has_webhook_secret: boolean;
+}> {
   const byChannel = new Map(rows.map((r) => [r.channel, r]));
-  const channels: Array<{
-    channel: 'whatsapp' | 'sms' | 'email';
-    status: 'active' | 'inactive';
-    provider_account_id: string;
-    template_name: string;
-    from_number: string;
-    from_address: string;
-  }> = [
-    {
-      channel: 'whatsapp',
-      status: byChannel.get('whatsapp')?.status ?? 'active',
+
+  const asegurar = (canal: string) => {
+    const fila = byChannel.get(canal as ChannelSetting)!;
+    const cred = credencialesDeCanal(fila.credentials ?? null, canal);
+    const apiKey = cred ? (cred.api_key ?? cred.token ?? undefined) : undefined;
+    return {
+      channel: canal,
+      status: fila.status,
       provider_account_id:
-        byChannel.get('whatsapp')?.provider_account_id ??
-        byChannel.get('whatsapp')?.credentials?.whatsapp?.phone_number_id ??
-        '',
-      template_name: byChannel.get('whatsapp')?.credentials?.whatsapp?.template_name ?? '',
-      from_number: '',
-      from_address: '',
-    },
-    {
-      channel: 'sms',
-      status: byChannel.get('sms')?.status ?? 'active',
-      provider_account_id:
-        byChannel.get('sms')?.provider_account_id ??
-        byChannel.get('sms')?.credentials?.sms?.messaging_profile_id ??
-        '',
-      template_name: '',
-      from_number: byChannel.get('sms')?.credentials?.sms?.from_number ?? '',
-      from_address: '',
-    },
-    {
-      channel: 'email',
-      status: byChannel.get('email')?.status ?? 'active',
-      provider_account_id: byChannel.get('email')?.provider_account_id ?? '',
-      template_name: '',
-      from_number: '',
-      from_address: byChannel.get('email')?.credentials?.email?.from_email ?? '',
-    },
-  ];
-  return channels;
+        typeof fila.provider_account_id === 'string' ? fila.provider_account_id : '',
+      template_name:
+        typeof cred?.template_name === 'string' ? cred.template_name : '',
+      from_number:
+        typeof cred?.from_number === 'string' ? cred.from_number : '',
+      from_address:
+        typeof cred?.from_email === 'string' ? cred.from_email : '',
+      /** Solo banderas: nunca los valores de las credenciales. */
+      has_api_key: Boolean(apiKey),
+      has_webhook_secret: Boolean(
+        typeof cred?.webhook_secret === 'string' && cred.webhook_secret
+      ),
+    };
+  };
+
+  const canales: Array<ReturnType<typeof asegurar>> = [];
+  const visto = new Set<string>();
+  for (const fila of rows) {
+    if (visto.has(fila.channel)) continue;
+    visto.add(fila.channel);
+    canales.push(asegurar(fila.channel));
+  }
+  return canales;
 }
 
 api.get('/tenant/channels', async (c) => {
@@ -1690,86 +1702,89 @@ api.put('/tenant/channels', async (c) => {
     return c.json({ ok: false, error: 'Se requiere el arreglo channels.' }, 400);
   }
 
+  const orden: ChannelSetting[] = ['whatsapp', 'sms', 'email', 'cobre', 'conekta', 'voice'];
   const incoming = new Map<string, Record<string, unknown>>();
   for (const item of body.channels) {
-    if (item && typeof item.channel === 'string') {
+    if (item && typeof item.channel === 'string' && orden.includes(item.channel as Channel)) {
       incoming.set(item.channel, item);
     }
   }
 
-  const orden: Array<'whatsapp' | 'sms' | 'email'> = ['whatsapp', 'sms', 'email'];
-  const toSave: UpsertTenantChannelInput[] = orden.map((ch) => {
-    const raw = incoming.get(ch) ?? {};
+  // Credenciales ya almacenadas (descifradas) por canal, para el merge de
+  // campos omitidos vs. nulos explícitos.
+  const existentes = await listAllTenantChannels(ctx.env, ctx.tenantId);
+  const credsExistentes = new Map<
+    string,
+    { credenciales: TenantChannelCredentials | null; status: 'active' | 'inactive' }
+  >();
+  for (const fila of existentes) {
+    credsExistentes.set(fila.channel, {
+      credenciales: fila.credentials,
+      status: fila.status,
+    });
+  }
+
+  /**
+   * Combina las credenciales ya almacenadas con las enviadas en la petición:
+   * - campo ausente: se conserva el valor almacenado;
+   * - campo explícitamente `null`: se borra ese campo;
+   * - campo con valor: se sobrescribe.
+   * `undefined` = no tocar las credenciales; `null` = borrar todas.
+   */
+  function mergeCredenciales(
+    canal: string,
+    input: Record<string, unknown> | null | undefined
+  ): TenantChannelCredentials | null | undefined {
+    if (input === undefined) return undefined;
+    if (input === null) return null;
+    const base: Record<string, unknown> = {
+      ...(credsExistentes.get(canal)?.credenciales?.[canal as keyof TenantChannelCredentials] ??
+        {}),
+    };
+    for (const [clave, valor] of Object.entries(input)) {
+      if (valor === null) {
+        delete base[clave];
+      } else if (typeof valor === 'string') {
+        base[clave] = valor;
+      }
+    }
+    return base;
+  }
+
+  const toSave: UpsertTenantChannelInput[] = [];
+  const estadoPorCanal = new Map<ChannelSetting, 'active' | 'inactive'>();
+  for (const ch of orden) {
+    const raw = incoming.get(ch);
+    if (!raw) continue;
+
     const status = raw.status === 'inactive' ? 'inactive' : 'active';
-    const providerAccountId =
-      typeof raw.provider_account_id === 'string' && raw.provider_account_id.trim()
-        ? raw.provider_account_id.trim().slice(0, 120)
-        : null;
-    const templateName =
-      typeof raw.template_name === 'string' && raw.template_name.trim()
-        ? raw.template_name.trim().slice(0, 120)
-        : undefined;
-    const fromNumber =
-      typeof raw.from_number === 'string' && raw.from_number.trim()
-        ? raw.from_number.trim().slice(0, 40)
-        : undefined;
-    const fromAddress =
-      typeof raw.from_address === 'string' && raw.from_address.trim()
-        ? raw.from_address.trim().slice(0, 140)
-        : undefined;
+    estadoPorCanal.set(ch, status);
 
-    if (ch === 'whatsapp') {
-      return {
-        channel: 'whatsapp',
-        status,
-        providerAccountId,
-        credentials:
-          providerAccountId || templateName
-            ? {
-                whatsapp: {
-                  ...(providerAccountId
-                    ? { phone_number_id: providerAccountId, from_number: providerAccountId }
-                    : {}),
-                  ...(templateName ? { template_name: templateName } : {}),
-                },
-              }
-            : null,
-      };
+    let providerAccountId: string | null = null;
+    if (
+      typeof raw.provider_account_id === 'string' &&
+      raw.provider_account_id.trim()
+    ) {
+      providerAccountId = raw.provider_account_id.trim().slice(0, 120);
     }
 
-    if (ch === 'sms') {
-      return {
-        channel: 'sms',
-        status,
-        providerAccountId,
-        credentials:
-          providerAccountId || fromNumber
-            ? {
-                sms: {
-                  ...(providerAccountId ? { messaging_profile_id: providerAccountId } : {}),
-                  ...(fromNumber ? { from_number: fromNumber } : {}),
-                },
-              }
-            : null,
-      };
-    }
-
-    return {
-      channel: 'email',
+    toSave.push({
+      channel: ch,
       status,
       providerAccountId,
-      credentials: fromAddress
-        ? {
-            email: {
-              from_email: fromAddress,
-            },
-          }
-        : null,
-    };
-  });
+      credentials: mergeCredenciales(ch, raw.credentials as Record<string, unknown> | null | undefined),
+    });
+  }
 
-  const activeCount = toSave.filter((item) => item.status === 'active').length;
-  if (activeCount === 0) {
+  // Al menos un canal activo tras aplicar la operación.
+  const canalesActivos = new Set(
+    existentes.filter((f) => f.status === 'active').map((f) => f.channel)
+  );
+  for (const [ch, st] of estadoPorCanal) {
+    if (st === 'active') canalesActivos.add(ch);
+    else canalesActivos.delete(ch);
+  }
+  if (canalesActivos.size === 0) {
     return c.json(
       {
         ok: false,
@@ -1796,6 +1811,30 @@ api.put('/tenant/channels', async (c) => {
   });
 });
 
+/**
+ * Re-encriptado administrativo de credenciales de canal en reposo.
+ *
+ * Protegido con `keys:manage` (el token `ADMIN_TOKEN` resuelve a
+ * `platform_admin`). Recorre todos los tenants y re-cripta las filas cuya
+ * `key_version` dista de la versión actual del llavero.
+ *
+ * - `?dry_run=1`: solo devuelve contadores, no escribe.
+ * - Sin `dry_run`: re-escritura real e idempotente.
+ */
+api.post('/admin/canales/credenciales/re-encriptar', async (c) => {
+  const guardia = await exigePrincipalConScope(c, 'keys:manage');
+  if (!guardia.ok) return guardia.response;
+
+  const dryRun = c.req.query('dry_run') === '1';
+  const resultado = await reEncryptCredentials(c.env, { dryRun });
+
+  return c.json({
+    ok: true,
+    dry_run: dryRun,
+    ...resultado,
+  });
+});
+
 api.post('/tenant/channels/test', async (c) => {
   const guardia = await exigePrincipalConScope(c, 'legal:read');
   if (!guardia.ok) return guardia.response;
@@ -1813,13 +1852,21 @@ api.post('/tenant/channels/test', async (c) => {
     from_address?: string;
   };
 
-  const channel = body.channel;
-  if (channel !== 'whatsapp' && channel !== 'sms' && channel !== 'email') {
-    return c.json({ ok: false, error: 'Canal inválido. Debe ser whatsapp, sms o email.' }, 400);
+  const channelRaw = body.channel;
+  const canalesValidos: Channel[] = ['whatsapp', 'sms', 'email'];
+  const channel =
+    typeof channelRaw === 'string' && canalesValidos.includes(channelRaw as Channel)
+      ? channelRaw
+      : undefined;
+  if (!channel) {
+    return c.json(
+      { ok: false, error: 'Canal inválido. Debe ser whatsapp, sms o email.' },
+      400
+    );
   }
 
   const testResult = await testChannelConnectivity(ctx.env, {
-    channel,
+    channel: channel as Channel,
     provider_account_id: body.provider_account_id,
     template_name: body.template_name,
     from_number: body.from_number,

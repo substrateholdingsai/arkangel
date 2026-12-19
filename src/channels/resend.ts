@@ -1,4 +1,5 @@
 // Resend API (email) — https://resend.com/docs/api-reference
+import { bytesToHex, timingSafeEqual } from '../lib/crypto';
 import { fetchJson } from '../lib/http';
 import { logger } from '../lib/logger';
 import type { Env } from '../types/env';
@@ -11,6 +12,44 @@ import {
   type SendResult,
   type StatusUpdate,
 } from './types';
+
+const enc = new TextEncoder();
+
+/**
+ * Verifica la firma Svix de un webhook (`Svix-Signature: v1=<hex>`).
+ * Svix firma `id.timestamp.payload` con HMAC-SHA256 sobre el signing secret.
+ */
+export async function verifySvixSignature(
+  signingSecret: string,
+  id: string,
+  timestamp: string,
+  payload: string,
+  signatureHeader: string | null | undefined
+): Promise<boolean> {
+  if (!signingSecret || !id || !timestamp || !signatureHeader) return false;
+  const trimmed = signatureHeader.trim();
+  const m = /^v1=([0-9a-f]{64})$/i.exec(trimmed);
+  if (!m || !m[1]) return false;
+  const providedHex = m[1].toLowerCase();
+  try {
+    const key = await crypto.subtle.importKey(
+      'raw',
+      enc.encode(signingSecret),
+      { name: 'HMAC', hash: 'SHA-256' },
+      false,
+      ['sign']
+    );
+    const sigBuf = await crypto.subtle.sign(
+      'HMAC',
+      key,
+      enc.encode(`${id}.${timestamp}.${payload}`)
+    );
+    const expectedHex = bytesToHex(new Uint8Array(sigBuf));
+    return timingSafeEqual(expectedHex, providedHex);
+  } catch {
+    return false;
+  }
+}
 
 interface ResendInbound {
   from?: string;

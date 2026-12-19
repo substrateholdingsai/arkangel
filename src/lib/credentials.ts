@@ -1,17 +1,43 @@
 // Cifrado de credenciales de canal en reposo (AES-GCM vía WebCrypto).
 //
-// La clave maestra deriva del secreto del Worker `CHANNEL_CREDENTIALS_KEY`
-// (SHA-256 del secreto -> clave de 256 bits para AES-GCM, de modo que cualquier
-// longitud de secreto es válida). `key_version` registra la versión de la clave
-// usada para cifrar cada fila y permite rotación: al rotar el secreto se
-// incrementa la versión y las filas viejas siguen descifrando con el secreto
-// histórico hasta que el backfill de re-cifrado las toca.
-//
-// El ciphertext de WebCrypto ya trae appended el tag de autenticación GCM.
+// Modelo de claves (item 7-10):
+//  · `CHANNEL_CREDENTIALS_KEY` debe ser una clave base64 cruda de 32 bytes
+//    (`openssl rand -base64 32`) O un llavero JSON:
+//      {"current":2,"keys":{"1":"<b64 32B>","2":"<b64 32B>"}}
+//  · Se valida al cargar: cualquier otro formato lanza.
+//  · `key_version` registra qué versión cifró cada fila. Al descifrar se usa la
+//    versión de la fila; al cifrar se usa la versión actual del llavero.
+//  · El authenticated additional data (AAD) es `${tenant_id}|${channel}|${key_version}`,
+//    de modo que el ciphertext de un tenant/canal no sirve en otro.
+//  · Una falla de descifrado es fail-closed (credenciales nulas) y se registra
+//    el error con id de fila, tenant_id, canal y key_version (nunca los valores
+//    de las credenciales).
 
-const CREDENTIALS_KEY_VERSION = 1;
 const enc = new TextEncoder();
 const dec = new TextDecoder();
+
+export interface AadContext {
+  tenantId: string;
+  canal: string;
+  version: number;
+}
+
+export interface CifradoResultado {
+  cifrado: string;
+  iv: string;
+  version: number;
+  additionalData: string;
+}
+
+export interface Llavero {
+  actual: number;
+  claves: Map<number, CryptoKey>;
+}
+
+interface KeyringSecret {
+  current: number;
+  keys: Record<string, unknown>;
+}
 
 function arrayABase64(bytes: Uint8Array): string {
   let binario = '';
@@ -26,15 +52,95 @@ function base64AAbytes(base64: string): Uint8Array {
   return bytes;
 }
 
-async function claveMaestra(secreto: string): Promise<CryptoKey> {
-  const material = await crypto.subtle.digest('SHA-256', enc.encode(secreto));
+/** `valor` decodificado de base64 tiene exactamente 32 bytes. */
+export function esClaveRaw32(valor: string): boolean {
+  if (!/^[A-Za-z0-9+/]+={0,2}$/.test(valor)) return false;
+  try {
+    return atob(valor).length === 32;
+  } catch {
+    return false;
+  }
+}
+
+async function importarClave(valorB64: string): Promise<CryptoKey> {
+  const bytes = base64AAbytes(valorB64);
   return await crypto.subtle.importKey(
     'raw',
-    material,
+    bytes,
     { name: 'AES-GCM' },
     false,
     ['encrypt', 'decrypt']
   );
+}
+
+/**
+ * Carga y valida el llavero de cifrado del entorno.
+ *
+ * Devuelve `null` cuando `CHANNEL_CREDENTIALS_KEY` no está configurada (modo
+ * sin cifrado: solo filas legacy en texto plano si se permiten). Lanza cuando
+ * el valor está presente pero no es una clave base64 raw de 32 bytes ni un
+ * llavero JSON válido: falla cerrado al arranque, nunca en silencio.
+ */
+export async function cargarLlavero(
+  env: { CHANNEL_CREDENTIALS_KEY?: string | undefined }
+): Promise<Llavero | null> {
+  const raw = env.CHANNEL_CREDENTIALS_KEY;
+  if (!raw) return null;
+
+  const claves = new Map<number, CryptoKey>();
+  let actual = 1;
+
+  let secreto: KeyringSecret | null = null;
+  try {
+    secreto = JSON.parse(raw);
+  } catch {
+    secreto = null;
+  }
+
+  if (
+    secreto &&
+    typeof secreto.current === 'number' &&
+    Number.isFinite(secreto.current) &&
+    secreto.keys &&
+    typeof secreto.keys === 'object' &&
+    !Array.isArray(secreto.keys)
+  ) {
+    actual = secreto.current;
+    for (const [versionStr, valor] of Object.entries(secreto.keys)) {
+      const version = Number(versionStr);
+      if (!Number.isFinite(version) || version < 1) continue;
+      const valorStr = typeof valor === 'string' ? valor : undefined;
+      if (!valorStr || !esClaveRaw32(valorStr)) {
+        throw new Error(
+          `CHANNEL_CREDENTIALS_KEY: la llave versión ${version} no es una clave base64 cruda de 32 bytes`
+        );
+      }
+      claves.set(version, await importarClave(valorStr));
+    }
+    if (claves.size === 0) {
+      throw new Error('CHANNEL_CREDENTIALS_KEY: el llavero JSON no contiene ninguna llave válida');
+    }
+  } else {
+    if (!esClaveRaw32(raw)) {
+      throw new Error(
+        'CHANNEL_CREDENTIALS_KEY debe ser una clave base64 cruda de 32 bytes (openssl rand -base64 32) o un llavero JSON {"current":N,"keys":{...}}'
+      );
+    }
+    claves.set(1, await importarClave(raw));
+    actual = 1;
+  }
+
+  return { actual, claves };
+}
+
+/** Versión de clave que usa el cifrado actual del llavero. */
+export function versionActual(llavero: Llavero): number {
+  return llavero.actual;
+}
+
+/** Obtiene la clave criptográfica de una versión concreta (o null si no existe). */
+export function obtenerClave(llavero: Llavero, version: number): CryptoKey | null {
+  return llavero.claves.get(version) ?? null;
 }
 
 export function generarIv(): Uint8Array {
@@ -43,52 +149,61 @@ export function generarIv(): Uint8Array {
   return iv;
 }
 
-/** Versión de clave que usa el cifrado actual. */
-export function keyVersion(): number {
-  return CREDENTIALS_KEY_VERSION;
-}
-
 /**
- * Cifra un texto plano (credenciales serializadas en JSON) y devuelve el
- * ciphertext, el IV y la versión de clave, todo en base64, listo para guardar.
+ * Cifra un texto plano y devuelve ciphertext, IV, versión y AAD. El AAD
+ * (`tenant_id|canal|version`) queda vinculado criptográficamente al ciphertext.
  */
 export async function cifrarCredenciales(
   textoPlano: string,
-  secreto: string
-): Promise<{ cifrado: string; iv: string; version: number }> {
-  const key = await claveMaestra(secreto);
+  llavero: Llavero,
+  ctx: AadContext
+): Promise<CifradoResultado> {
+  const clave = llavero.claves.get(ctx.version);
+  if (!clave) throw new Error(`No existe la clave de cifrado versión ${ctx.version}`);
   const iv = generarIv();
-  const cifrado = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, enc.encode(textoPlano));
+  const additionalData = `${ctx.tenantId}|${ctx.canal}|${ctx.version}`;
+  const cifrado = await crypto.subtle.encrypt(
+    { name: 'AES-GCM', iv, additionalData: enc.encode(additionalData) },
+    clave,
+    enc.encode(textoPlano)
+  );
   return {
     cifrado: arrayABase64(new Uint8Array(cifrado)),
     iv: arrayABase64(iv),
-    version: CREDENTIALS_KEY_VERSION,
+    version: ctx.version,
+    additionalData,
   };
 }
 
 /**
- * Descifra credenciales almacenadas. Lanza si el secreto es erróneo, el IV o
- * el ciphertext están corruptos, o falla la autenticación GCM.
+ * Descifra credenciales usando la clave de la versión indicada en el contexto.
+ * Lanza si el secreto/IV/ciphertext están corruptos, falla el GCM o no existe
+ * la clave de esa versión.
  */
 export async function descifrarCredenciales(
   cifradoB64: string,
   ivB64: string,
-  secreto: string
+  llavero: Llavero,
+  ctx: AadContext
 ): Promise<string> {
-  const key = await claveMaestra(secreto);
+  const clave = llavero.claves.get(ctx.version);
+  if (!clave) throw new Error(`No existe la clave de descifrado versión ${ctx.version}`);
+  const additionalData = `${ctx.tenantId}|${ctx.canal}|${ctx.version}`;
   const descifrado = await crypto.subtle.decrypt(
-    { name: 'AES-GCM', iv: base64AAbytes(ivB64) },
-    key,
+    {
+      name: 'AES-GCM',
+      iv: base64AAbytes(ivB64),
+      additionalData: enc.encode(additionalData),
+    },
+    clave,
     base64AAbytes(cifradoB64) as BufferSource
   );
   return dec.decode(new Uint8Array(descifrado));
 }
 
-/** Lee el secreto de cifrado del entorno; lanza si no está configurado. */
-export function leerSecretoCredenciales(
+/** Lee y valida la configuración de cifrado; lanza si la clave es inválida. */
+export async function leerConfiguracionCifrado(
   env: { CHANNEL_CREDENTIALS_KEY?: string | undefined }
-): string {
-  const secreto = env.CHANNEL_CREDENTIALS_KEY;
-  if (!secreto) throw new Error('CHANNEL_CREDENTIALS_KEY no configurada en el entorno del Worker');
-  return secreto;
+): Promise<Llavero | null> {
+  return cargarLlavero(env);
 }

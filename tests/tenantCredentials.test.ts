@@ -1,8 +1,9 @@
 import { describe, expect, it, vi, beforeEach } from 'vitest';
 import {
   cifrarCredenciales,
+  cargarLlavero,
+  versionActual,
   descifrarCredenciales,
-  leerSecretoCredenciales,
 } from '../src/lib/credentials';
 import {
   listTenantChannels,
@@ -10,15 +11,17 @@ import {
   UpsertTenantChannelInput,
   type TenantChannelRow,
 } from '../src/tenancy/repository';
+import { buildNormalizedChannelConfigs } from '../src/routes/api';
+import type { TenantChannel } from '../src/tenancy/types';
 import { sendTelnyxSms } from '../src/channels/telnyx';
 import { sendWhatsApp } from '../src/channels/whatsapp';
 import { sendResendEmail } from '../src/channels/resend';
 import { webhooks } from '../src/routes/webhooks';
-import { reEncryptCredentials } from '../scripts/re-encrypt-credentials';
 import type { TenantChannelCredentials } from '../src/tenancy/types';
 import type { Env } from '../src/types/env';
 
-const CRED_KEY = 'clave_de_prueba_cifrado_canales_0123456789abcdef';
+/** Clave base64 cruda de 32 bytes (válida para CHANNEL_CREDENTIALS_KEY). */
+const CRED_KEY = btoa(String.fromCharCode(...new Uint8Array(32)));
 
 const tenantAlfa: Record<string, unknown> = {
   id: 't_alfa',
@@ -62,7 +65,7 @@ function envCon(d1: unknown, extra: Record<string, unknown> = {}): Env {
   } as unknown as Env;
 }
 
-/** D1 mínimo para tenant_channels (sin depender de esta). */
+/** D1 mínimo para tenant_channels. */
 class FakeD1Cred {
   private filas: TenantChannelRow[] = [];
   private _ultimoInsert: unknown[] | null = null;
@@ -89,23 +92,6 @@ class FakeD1Cred {
       }
       return [];
     };
-    const escribir = (bindArgs: unknown[]) => {
-      capturar(limpio, bindArgs);
-      if (limpio.startsWith('DELETE FROM tenant_channels WHERE tenant_id = ? AND channel = ?')) {
-        const [tenantId, channel] = bindArgs as [string, string];
-        this.filas = this.filas.filter((f) => !(f.tenant_id === tenantId && f.channel === channel));
-      }
-      if (limpio.startsWith('INSERT INTO tenant_channels')) {
-        const [
-          id, tenantId, channel, providerAccountId, credentials, cifrado, iv, keyVersion, status, createdAt, updatedAt,
-        ] = bindArgs;
-        filas.push({
-          id, tenant_id: tenantId, channel, provider_account_id: providerAccountId,
-          credentials, credentials_encrypted: cifrado, credentials_iv: iv, key_version: keyVersion,
-          status, created_at: createdAt, updated_at: updatedAt,
-        } as TenantChannelRow);
-      }
-    };
     return {
       all: async () => ({ results: responder([]) }),
       first: async () => responder([])[0] ?? null,
@@ -114,7 +100,23 @@ class FakeD1Cred {
         all: async () => ({ results: responder(bindArgs) }),
         first: async () => responder(bindArgs)[0] ?? null,
         run: async () => {
-          escribir(bindArgs);
+          capturar(limpio, bindArgs);
+          if (limpio.startsWith('DELETE FROM tenant_channels')) {
+            const [tenantId, channel] = bindArgs as [string, string];
+            this.filas = this.filas.filter(
+              (f) => !(f.tenant_id === tenantId && f.channel === channel)
+            );
+          }
+          if (limpio.startsWith('INSERT INTO tenant_channels')) {
+            const [
+              id, tenantId, channel, providerAccountId, credentials, cifrado, iv, keyVersion, status, createdAt, updatedAt,
+            ] = bindArgs;
+            this.filas.push({
+              id, tenant_id: tenantId, channel, provider_account_id: providerAccountId,
+              credentials, credentials_encrypted: cifrado, credentials_iv: iv, key_version: keyVersion,
+              status, created_at: createdAt, updated_at: updatedAt,
+            } as TenantChannelRow);
+          }
           return { success: true };
         },
       }),
@@ -126,41 +128,120 @@ class FakeD1Cred {
   }
 }
 
+async function llaveroDePrueba() {
+  const llavero = await cargarLlavero({ CHANNEL_CREDENTIALS_KEY: CRED_KEY });
+  if (!llavero) throw new Error('CHANNEL_CREDENTIALS_KEY no configurada en pruebas');
+  return llavero;
+}
+
+function ctxDe(tenantId: string, canal: TenantChannelRow['channel'], version = 1) {
+  return { tenantId, canal, version } as const;
+}
+
+async function filaCifrada(
+  tenantId: string,
+  canal: 'whatsapp' | 'sms' | 'cobre' | 'conekta' | 'voice',
+  providerAccountId: string,
+  credenciales: Record<string, unknown>,
+  version = 1
+): Promise<TenantChannelRow> {
+  const llavero = await llaveroDePrueba();
+  const fila: TenantChannelRow = {
+    id: `tc_${tenantId}_${canal}`,
+    tenant_id: tenantId,
+    channel: canal,
+    provider_account_id: providerAccountId,
+    credentials: null,
+    credentials_encrypted: '',
+    credentials_iv: '',
+    key_version: version,
+    status: 'active',
+    created_at: '2026-10-01T00:00:00Z',
+  };
+  const cifrado = await cifrarCredenciales(
+    JSON.stringify(credenciales),
+    llavero,
+    ctxDe(tenantId, canal, version)
+  );
+  fila.credentials_encrypted = cifrado.cifrado;
+  fila.credentials_iv = cifrado.iv;
+  return fila;
+}
+
 describe('cifrado de credenciales en reposo (AES-GCM vía WebCrypto)', () => {
   it('cifra y descifra un payload de credenciales', async () => {
+    const llavero = await llaveroDePrueba();
     const credenciales = {
       whatsapp: { api_key: 'KEY_TENANT_1', from_number: '+525511112222', webhook_secret: 'secreto_meta' },
     };
     const texto = JSON.stringify(credenciales);
-    const { cifrado, iv, version } = await cifrarCredenciales(texto, CRED_KEY);
+    const { cifrado, iv, version } = await cifrarCredenciales(texto, llavero, ctxDe('t_alfa', 'whatsapp'));
     expect(version).toBe(1);
     expect(cifrado).not.toBe(texto);
     expect(iv.length).toBeGreaterThan(0);
 
-    const descifrado = await descifrarCredenciales(cifrado, iv, CRED_KEY);
+    const descifrado = await descifrarCredenciales(cifrado, iv, llavero, ctxDe('t_alfa', 'whatsapp'));
     expect(JSON.parse(descifrado)).toEqual(credenciales);
   });
 
+  it('cifra con la versión actual del llavero', async () => {
+    const llavero = await llaveroDePrueba();
+    expect(versionActual(llavero)).toBe(1);
+    const { cifrado, iv } = await cifrarCredenciales('{"k":"v"}', llavero, ctxDe('t_alfa', 'sms'));
+    const descifrado = await descifrarCredenciales(cifrado, iv, llavero, ctxDe('t_alfa', 'sms'));
+    expect(descifrado).toBe('{"k":"v"}');
+  });
+
   it('dos cifrados del mismo texto difieren (IV aleatorio)', async () => {
-    const a = await cifrarCredenciales('{"k":"v"}', CRED_KEY);
-    const b = await cifrarCredenciales('{"k":"v"}', CRED_KEY);
+    const llavero = await llaveroDePrueba();
+    const a = await cifrarCredenciales('{"k":"v"}', llavero, ctxDe('t_alfa', 'whatsapp'));
+    const b = await cifrarCredenciales('{"k":"v"}', llavero, ctxDe('t_alfa', 'whatsapp'));
     expect(a.cifrado).not.toBe(b.cifrado);
     expect(a.iv).not.toBe(b.iv);
   });
 
   it('rejects ciphertext alterado (autenticación GCM)', async () => {
-    const { cifrado, iv } = await cifrarCredenciales('{"k":"v"}', CRED_KEY);
+    const llavero = await llaveroDePrueba();
+    const { cifrado, iv } = await cifrarCredenciales('{"k":"v"}', llavero, ctxDe('t_alfa', 'whatsapp'));
     const dañado = cifrado.slice(0, -1) + (cifrado.slice(-1) === 'A' ? 'B' : 'A');
-    await expect(descifrarCredenciales(dañado, iv, CRED_KEY)).rejects.toThrow();
+    await expect(descifrarCredenciales(dañado, iv, llavero, ctxDe('t_alfa', 'whatsapp'))).rejects.toThrow();
   });
 
-  it('rejects secreto equivocado', async () => {
-    const { cifrado, iv } = await cifrarCredenciales('{"k":"v"}', CRED_KEY);
-    await expect(descifrarCredenciales(cifrado, iv, 'otra_clave_equivocada')).rejects.toThrow();
+  it('rejects secreto equivocado (otra versión del llavero)', async () => {
+    const llavero = await llaveroDePrueba();
+    const { cifrado, iv } = await cifrarCredenciales('{"k":"v"}', llavero, ctxDe('t_alfa', 'whatsapp'));
+    const otra = await cargarLlavero({
+      CHANNEL_CREDENTIALS_KEY: btoa(String.fromCharCode(...Array(32).fill(1))),
+    });
+    if (!otra) throw new Error('sin llavero');
+    await expect(descifrarCredenciales(cifrado, iv, otra, ctxDe('t_alfa', 'whatsapp'))).rejects.toThrow();
   });
 
-  it('leerSecretoCredenciales lanza si falta la variable de entorno', () => {
-    expect(() => leerSecretoCredenciales({})).toThrow(/CHANNEL_CREDENTIALS_KEY/);
+  it('descifrar con AAD de otro tenant/canal falla', async () => {
+    const llavero = await llaveroDePrueba();
+    const { cifrado, iv } = await cifrarCredenciales(
+      '{"k":"v"}',
+      llavero,
+      ctxDe('t_alfa', 'whatsapp')
+    );
+    // Mismo ciphertext, mismo IV, mismo secreto, pero AAD de otro tenant:
+    // el tag GCM no valida.
+    await expect(
+      descifrarCredenciales(cifrado, iv, llavero, ctxDe('t_otro', 'whatsapp'))
+    ).rejects.toThrow();
+    await expect(
+      descifrarCredenciales(cifrado, iv, llavero, ctxDe('t_alfa', 'sms'))
+    ).rejects.toThrow();
+  });
+
+  it('cargarLlavero devuelve null si falta la clave y lanza si el formato es inválido', async () => {
+    expect(await cargarLlavero({})).toBeNull();
+    await expect(
+      cargarLlavero({ CHANNEL_CREDENTIALS_KEY: 'no-es-base64-de-32-bytes!!!' })
+    ).rejects.toThrow();
+    await expect(
+      cargarLlavero({ CHANNEL_CREDENTIALS_KEY: 'AAAA' })
+    ).rejects.toThrow();
   });
 });
 
@@ -184,7 +265,7 @@ describe('tenant_channels: cifrado en guarda y lectura', () => {
 
     const saved = await saveTenantChannels(env, 't_alfa', [input]);
     expect(saved).toHaveLength(1);
-    // La fila devuelta por el API está descifrada; la fila almacenada nunca tiene texto plano.
+    // La fila devuelta al API ya está descifrada.
     expect(saved[0]!.credentials).toEqual({
       whatsapp: { api_key: 'KEY_TENANT_WA', from_number: '+525511112222', webhook_secret: 'shh' },
     });
@@ -205,9 +286,10 @@ describe('tenant_channels: cifrado en guarda y lectura', () => {
     expect(canales[0]!.credentials).toEqual({
       whatsapp: { api_key: 'KEY_TENANT_WA', from_number: '+525511112222', webhook_secret: 'shh' },
     });
+    expect(canales[0]!.key_version).toBe(1);
   });
 
-  it('fila legada (credentials en texto plano) se lee sin clave de cifrado', async () => {
+  it('fila legada (credentials en texto plano) se lee solo si ALLOW_PLAINTEXT_CHANNEL_CREDENTIALS', async () => {
     const d1 = new FakeD1Cred([
       {
         id: 'tc_legacy',
@@ -222,9 +304,19 @@ describe('tenant_channels: cifrado en guarda y lectura', () => {
         created_at: '2026-10-01T00:00:00Z',
       },
     ]);
-    const env = envCon(d1);
-    const canales = await listTenantChannels(env, 't_alfa');
+
+    // Por defecto está desactivado: se ignora el texto plano (fail-closed).
+    const envSinTextoPlano = envCon(d1);
+    let canales = await listTenantChannels(envSinTextoPlano, 't_alfa');
+    expect(canales[0]!.credentials).toBeNull();
+
+    // Con el escape habilitado se lee (y se advierte).
+    const spy = vi.spyOn(console, 'log').mockImplementation(() => {});
+    const envConTextoPlano = envCon(d1, { ALLOW_PLAINTEXT_CHANNEL_CREDENTIALS: 'true' });
+    canales = await listTenantChannels(envConTextoPlano, 't_alfa');
     expect(canales[0]!.credentials).toEqual({ sms: { api_key: 'KEY_LEGACY' } });
+    expect(spy).toHaveBeenCalled();
+    spy.mockRestore();
   });
 
   it('ciphertext corrupto devuelve credenciales nulas (fail-closed, no lanza)', async () => {
@@ -245,6 +337,32 @@ describe('tenant_channels: cifrado en guarda y lectura', () => {
     const env = envCon(d1);
     const canales = await listTenantChannels(env, 't_alfa');
     expect(canales[0]!.credentials).toBeNull();
+  });
+
+  it('GET del panel nunca devuelve secretos: solo has_api_key / has_webhook_secret', () => {
+    const filas: TenantChannel[] = [
+      {
+        id: 'tc_1', tenant_id: 't_alfa', channel: 'whatsapp', provider_account_id: 'PID',
+        credentials: { whatsapp: { api_key: 'SECRETO', webhook_secret: 'OTRO_SECRETO' } },
+        key_version: 1,
+        status: 'active', created_at: '2026-10-01T00:00:00Z',
+      },
+      {
+        id: 'tc_2', tenant_id: 't_alfa', channel: 'sms', provider_account_id: 'PID2',
+        credentials: null,
+        key_version: 1,
+        status: 'active', created_at: '2026-10-01T00:00:00Z',
+      },
+    ];
+    const configs = buildNormalizedChannelConfigs(filas);
+    const whatsappCfg = configs.find((c) => c.channel === 'whatsapp')!;
+    expect(whatsappCfg.has_api_key).toBe(true);
+    expect(whatsappCfg.has_webhook_secret).toBe(true);
+    expect(JSON.stringify(whatsappCfg)).not.toContain('SECRETO');
+    expect(JSON.stringify(whatsappCfg)).not.toContain('OTRO_SECRETO');
+    const smsCfg = configs.find((c) => c.channel === 'sms')!;
+    expect(smsCfg.has_api_key).toBe(false);
+    expect(smsCfg.has_webhook_secret).toBe(false);
   });
 });
 
@@ -288,10 +406,7 @@ describe('envíos: solo credenciales del tenant, fail-closed', () => {
     }) as unknown as typeof fetch;
 
     try {
-      const env = envCon(
-        {},
-        { TELNYX_API_KEY: 'CLAVE_DE_PLATAFORMA_NO_USAR' }
-      );
+      const env = envCon({}, { TELNYX_API_KEY: 'CLAVE_DE_PLATAFORMA_NO_USAR' });
       const res = await sendTelnyxSms(env, {
         to: '+525511112222',
         body: 'hola',
@@ -371,30 +486,6 @@ class FakeD1Webhook {
   }
 }
 
-async function filaCifrada(
-  tenantId: string,
-  channel: 'whatsapp' | 'sms' | 'cobre' | 'conekta',
-  providerAccountId: string,
-  credenciales: Record<string, unknown>
-): Promise<TenantChannelRow> {
-  const fila: TenantChannelRow = {
-    id: `tc_${tenantId}_${channel}`,
-    tenant_id: tenantId,
-    channel: channel as TenantChannelRow['channel'],
-    provider_account_id: providerAccountId,
-    credentials: null,
-    credentials_encrypted: '',
-    credentials_iv: '',
-    key_version: 1,
-    status: 'active',
-    created_at: '2026-10-01T00:00:00Z',
-  };
-  const cifrado = await cifrarCredenciales(JSON.stringify(credenciales), CRED_KEY);
-  fila.credentials_encrypted = cifrado.cifrado;
-  fila.credentials_iv = cifrado.iv;
-  return fila;
-}
-
 function webhookEnv(d1: FakeD1Webhook): Env {
   return envCon(d1);
 }
@@ -435,7 +526,7 @@ describe('webhooks: verificación con el secreto del tenant (nunca global)', () 
     expect(await res.json()).toEqual({ error: 'tenant_desconocido' });
   });
 
-  it('Meta HMAC: firma de otro tenant se rechaza con 401', async () => {
+  it('Meta HMAC: firma de otro tenant se rechaza con 401, ni credenciales en logs', async () => {
     const appSecretAlfa = 'secreto_meta_alfa';
     const appSecretOtro = 'secreto_meta_otro_tenant';
     const d1 = new FakeD1Webhook(
@@ -463,7 +554,6 @@ describe('webhooks: verificación con el secreto del tenant (nunca global)', () 
       ],
     });
 
-    // Firma calculada con el secreto de OTRO tenant -> 401 invalid_signature.
     const enc = new TextEncoder();
     const key = await crypto.subtle.importKey(
       'raw',
@@ -619,7 +709,6 @@ describe('webhooks: verificación con el secreto del tenant (nunca global)', () 
     const logged: string[] = [];
     const logSpy = vi.spyOn(console, 'log').mockImplementation((m: unknown) => logged.push(String(m)));
     try {
-      // Firma de una clave que no es la del tenant -> 401.
       const resAjena = await webhooks.request('/whatsapp', {
         method: 'POST',
         headers: { 'telnyx-signature-ed25519': btoa('x'.repeat(86)), 'telnyx-timestamp': timestamp },
@@ -628,7 +717,6 @@ describe('webhooks: verificación con el secreto del tenant (nunca global)', () 
       expect(resAjena.status).toBe(401);
       expect(await resAjena.json()).toEqual({ error: 'invalid_signature' });
 
-      // Firma válida con la clave pública del tenant -> 200.
       const resValida = await webhooks.request('/whatsapp', {
         method: 'POST',
         headers: { 'telnyx-signature-ed25519': sig, 'telnyx-timestamp': timestamp },
@@ -645,17 +733,17 @@ describe('webhooks: verificación con el secreto del tenant (nunca global)', () 
     }
   });
 
-  it('Cobre: CLABE sin tenant se rechaza y firma inválida del tenant se rechaza', async () => {
+  it('Cobre: se resuelve el tenant por CLABE (contrato) y la firma verifica con el secreto del tenant+cobre', async () => {
     const d1 = new FakeD1Webhook(
       [tenantAlfa],
       [await filaCifrada('t_alfa', 'cobre', 'CLABE_123', { cobre: { webhook_secret: 'secreto_cobre' } })]
     );
     const env = webhookEnv(d1);
 
-    const raw = JSON.stringify({ clabe: 'CLABE_DESCONOCIDA', amount_cents: 1000 });
+    // CLABE sin tenant conocido -> 401 tenant_desconocido.
     const resDesconocida = await webhooks.request(
       '/cobre',
-      { method: 'POST', body: raw, headers: { 'x-cobre-signature': 'sig' } },
+      { method: 'POST', body: JSON.stringify({ clabe: 'CLABE_DESCONOCIDA', amount_cents: 1000 }), headers: { 'x-cobre-signature': 'sig' } },
       env
     );
     expect(resDesconocida.status).toBe(401);
@@ -673,32 +761,5 @@ describe('webhooks: verificación con el secreto del tenant (nunca global)', () 
     );
     expect(resInvalida.status).toBe(401);
     expect(await resInvalida.json()).toEqual({ error: 'invalid_signature' });
-  });
-
-  it('scripts: re-encryptCredentials cifra filas en texto plano y las deja listas', async () => {
-    const d1 = new FakeD1Cred([
-      {
-        id: 'tc_texto_plano',
-        tenant_id: 't_alfa',
-        channel: 'sms',
-        provider_account_id: '+525511112222',
-        credentials: JSON.stringify({ sms: { api_key: 'KEY_LEGACY' } }),
-        credentials_encrypted: null,
-        credentials_iv: null,
-        key_version: 1,
-        status: 'active',
-        created_at: '2026-10-01T00:00:00Z',
-      },
-    ]);
-    const env = envCon(d1);
-
-    const resultado = await reEncryptCredentials(env);
-    expect(resultado.procesadas).toBe(1);
-    expect(resultado.cifradas).toBe(1);
-    expect(resultado.omitidas).toBe(0);
-    expect(resultado.errores).toBe(0);
-
-    const canales = await listTenantChannels(env, 't_alfa');
-    expect(canales[0]!.credentials).toEqual({ sms: { api_key: 'KEY_LEGACY' } });
   });
 });

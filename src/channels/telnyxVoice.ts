@@ -105,6 +105,8 @@ function resolveVoiceConfig(
   fromNumber: string;
   connectionId?: string;
 } | null {
+  // Las credenciales propias del tenant (override) tienen prioridad; el entorno
+  // del Worker solo es fallback cuando el tenant no provee credenciales.
   const apiKey = override?.apiKey ?? env.TELNYX_API_KEY;
   const fromNumber = override?.fromNumber ?? env.TELNYX_FROM_NUMBER;
   const connectionId =

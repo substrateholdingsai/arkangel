@@ -51,9 +51,11 @@ export async function createConektaSpeiOrder(
   input: ConektaSpeiOrderInput,
   customApiKey?: string
 ): Promise<ConektaSpeiOrderResult | null> {
-  const apiKey = customApiKey ?? env.CONEKTA_API_KEY;
+  // Fail-closed: solo la API key propia del tenant (customApiKey). Nunca se
+  // cae al secreto global de entorno CONEKTA_API_KEY.
+  const apiKey = customApiKey;
   if (!apiKey) {
-    logger.warn('Falta CONEKTA_API_KEY para generar orden SPEI');
+    logger.warn('Falta API key de Conekta del tenant para generar orden SPEI');
     return null;
   }
 

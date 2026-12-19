@@ -1,5 +1,5 @@
 -- Arkangel · Credenciales de canal cifradas en reposo y rotación de clave
--- Migración 0019 (D1 · SQLite)
+-- Migración 0020 (D1 · SQLite)
 --
 -- Por qué esta migración:
 --   · Las credenciales de canal de `tenant_channels` se escribían en texto plano

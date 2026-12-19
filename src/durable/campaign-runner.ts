@@ -224,6 +224,8 @@ export class CampaignRunnerDO {
         // Enviar efectivamente
         await checkFrequencyCap(env, tenant.id, phone, maxWeekly, true);
 
+        let sendOk = false;
+        let sendError: string | null = null;
         let providerId = `mock_${Date.now()}`;
         try {
           if (payload.canal === 'whatsapp') {
@@ -240,6 +242,8 @@ export class CampaignRunnerDO {
               },
             });
             if (sendRes.ok && sendRes.providerId) providerId = sendRes.providerId;
+            sendOk = sendRes.ok;
+            sendError = sendRes.error ?? null;
           } else if (payload.canal === 'sms') {
             const sendRes = await sendTelnyxSms(env, {
               to: phone,
@@ -248,6 +252,8 @@ export class CampaignRunnerDO {
               credentials,
             });
             if (sendRes.ok && sendRes.providerId) providerId = sendRes.providerId;
+            sendOk = sendRes.ok;
+            sendError = sendRes.error ?? null;
           } else if (payload.canal === 'email') {
             const sendRes = await sendResendEmail(env, {
               to: phone,
@@ -257,41 +263,68 @@ export class CampaignRunnerDO {
               credentials,
             });
             if (sendRes.ok && sendRes.providerId) providerId = sendRes.providerId;
+            sendOk = sendRes.ok;
+            sendError = sendRes.error ?? null;
+          } else {
+            sendOk = false;
+            sendError = `Canal ${payload.canal} sin adaptador de envío`;
           }
-        } catch {
-          // Error controlado de envío de canal
+        } catch (error) {
+          sendOk = false;
+          sendError = error instanceof Error ? error.message : String(error);
         }
 
-        this.state.sent++;
-
-        await env.DB.prepare(
-          `INSERT OR REPLACE INTO comm_envios (
-            id, tenant_id, org_tenant_id, campaign_id, contacto, channel, template_id, categoria, status, provider_id
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'sent', ?)`
-        )
-          .bind(
-            envioId,
-            tenant.id,
-            org.id,
-            payload.campaign_id,
-            phone,
-            payload.canal,
-            plantilla.id,
-            plantilla.categoria,
-            providerId
+        if (!sendOk) {
+          this.state.failed++;
+          await env.DB.prepare(
+            `INSERT OR REPLACE INTO comm_envios (
+              id, tenant_id, org_tenant_id, campaign_id, contacto, channel, template_id, categoria, status, motivo
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'failed', ?)`
           )
-          .run();
+            .bind(
+              envioId,
+              tenant.id,
+              org.id,
+              payload.campaign_id,
+              phone,
+              payload.canal,
+              plantilla.id,
+              plantilla.categoria,
+              sendError ?? 'send_failed'
+            )
+            .run();
+        } else {
+          this.state.sent++;
 
-        // Registrar evento de consumo (Minutos y Mensajes para bolsa de créditos)
-        const unitCost = payload.canal === 'whatsapp' ? 95 : payload.canal === 'sms' ? 45 : 5;
-        const eventId = `usg_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
-        await env.DB.prepare(
-          `INSERT INTO usage_events (
-            id, tenant_id, parent_tenant_id, campaign_id, channel, unit, qty, unit_cost_cents, total_cost_cents
-          ) VALUES (?, ?, ?, ?, ?, 'message', 1, ?, ?)`
-        )
-          .bind(eventId, tenant.id, org.id, payload.campaign_id, payload.canal, unitCost, unitCost)
-          .run();
+          await env.DB.prepare(
+            `INSERT OR REPLACE INTO comm_envios (
+              id, tenant_id, org_tenant_id, campaign_id, contacto, channel, template_id, categoria, status, provider_id
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'sent', ?)`
+          )
+            .bind(
+              envioId,
+              tenant.id,
+              org.id,
+              payload.campaign_id,
+              phone,
+              payload.canal,
+              plantilla.id,
+              plantilla.categoria,
+              providerId
+            )
+            .run();
+
+          // Registrar evento de consumo (Minutos y Mensajes para bolsa de créditos)
+          const unitCost = payload.canal === 'whatsapp' ? 95 : payload.canal === 'sms' ? 45 : 5;
+          const eventId = `usg_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+          await env.DB.prepare(
+            `INSERT INTO usage_events (
+              id, tenant_id, parent_tenant_id, campaign_id, channel, unit, qty, unit_cost_cents, total_cost_cents
+            ) VALUES (?, ?, ?, ?, ?, 'message', 1, ?, ?)`
+          )
+            .bind(eventId, tenant.id, org.id, payload.campaign_id, payload.canal, unitCost, unitCost)
+            .run();
+        }
       }
 
       this.state.cursor++;

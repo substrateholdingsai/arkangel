@@ -1,7 +1,7 @@
 import { Hono } from 'hono';
 import { parseCobreWebhook, verifyCobreHmac } from '../channels/cobre';
 import { parseConektaWebhook, verifyConektaDigest } from '../channels/conekta';
-import { parseResendPayload } from '../channels/resend';
+import { parseResendPayload, verifySvixSignature } from '../channels/resend';
 import { parseTelnyxPayload } from '../channels/telnyx';
 import {
   isTelnyxVoiceEvent,
@@ -24,9 +24,11 @@ import { normalizePhone } from '../lib/phone';
 import { reconcilePayment } from '../services/pagos';
 import {
   getTenantByProviderAccountId,
+  getTenantByEmailRouting,
   listTenantChannels,
 } from '../tenancy/repository';
 import { resolveTenantContext, resolveTenantIdForInbound } from '../tenancy/context';
+import type { ChannelSetting } from '../channels/types';
 
 export const webhooks = new Hono<{ Bindings: Env; Variables: AuthVars }>();
 
@@ -75,19 +77,29 @@ async function processParsed(
  * `tenant_channels` (cifrado en reposo): la llave pública Ed25519 de Telnyx
  * o el app secret de Meta (WhatsApp), y los equivalentes de Cobre/Conekta.
  */
+/**
+ * Credenciales de verificación de webhook de un tenant para un canal.
+ *
+ * El secreto se lee de `credentials.<canal>.webhook_secret` de
+ * `tenant_channels` (cifrado en reposo). Cuando `providerAccountId` se
+ * proporciona (WhatsApp/SMS, enrutado por número o perfil) se requiere
+ * coincidencia; para Cobre/Conekta se omite porque la CLABE es de contrato,
+ * no el identificador de enrutado del canal, y el tenant ya se resolvió por
+ * CLABE en `contracts`.
+ */
 async function secretoWebhookDelTenant(
   env: Env,
   tenantId: string,
-  canal: 'whatsapp' | 'sms' | 'cobre' | 'conekta',
-  providerAccountId: string
+  canal: ChannelSetting,
+  providerAccountId?: string
 ): Promise<string | null> {
   try {
     const canales = await listTenantChannels(env, tenantId);
     const fila = canales.find(
       (c) =>
         c.channel === canal &&
-        c.provider_account_id === providerAccountId &&
-        c.status === 'active'
+        c.status === 'active' &&
+        (providerAccountId === undefined || c.provider_account_id === providerAccountId)
     );
     if (!fila?.credentials) return null;
     const credenciales: Record<string, unknown> | undefined =
@@ -98,8 +110,6 @@ async function secretoWebhookDelTenant(
         : undefined;
     return typeof secreto === 'string' && secreto.trim() ? secreto.trim() : null;
   } catch {
-    // Fallo de descifrado (secreto rotado o fila corrupta): no hay secreto
-    // usable, se rechaza fail-closed.
     return null;
   }
 }
@@ -112,7 +122,7 @@ async function secretoWebhookDelTenant(
  */
 async function tenantPorRuteo(
   env: Env,
-  canal: 'whatsapp' | 'sms',
+  canal: ChannelSetting,
   routingId: string
 ): Promise<{ tenantId: string } | null> {
   if (!routingId) return null;
@@ -253,12 +263,13 @@ webhooks.post('/telnyx', async (c) => {
     const voiceEvent = parseTelnyxVoiceEvent(json);
     if (voiceEvent) {
       // La llamada se recibió EN un número del tenant: se resuelve por ese número.
+      // Voz: se consulta el canal `voice` (nunca `sms`).
       const routingId = voiceEvent.to ?? voiceEvent.from;
       if (!routingId) {
         logger.warn('Webhook de voz de Telnyx sin número: se rechaza');
         return c.json({ error: 'routing_no_identificado' }, 401);
       }
-      const resuelto = await tenantPorRuteo(c.env, 'sms', routingId);
+      const resuelto = await tenantPorRuteo(c.env, 'voice', routingId);
       if (!resuelto) {
         logger.warn('Webhook de voz de Telnyx sin tenant conocido: se rechaza', {
           to: voiceEvent.to,
@@ -266,7 +277,7 @@ webhooks.post('/telnyx', async (c) => {
         });
         return c.json({ error: 'tenant_desconocido' }, 401);
       }
-      const secreto = await secretoWebhookDelTenant(c.env, resuelto.tenantId, 'sms', routingId);
+      const secreto = await secretoWebhookDelTenant(c.env, resuelto.tenantId, 'voice', routingId);
       if (!secreto) {
         logger.warn('Webhook de voz: tenant sin secreto de verificación', {
           tenantId: resuelto.tenantId,
@@ -329,26 +340,51 @@ webhooks.post('/telnyx', async (c) => {
 // ── Resend (email entrante) ────────────────────────────────────────────
 webhooks.post('/resend', async (c) => {
   const contentType = c.req.header('content-type') ?? '';
+  const rawBody = await c.req.text();
 
+  let to = '';
+  let parsed: import('../channels/types').ParsedInbound;
   if (
     contentType.includes('multipart/form-data') ||
     contentType.includes('application/x-www-form-urlencoded')
   ) {
-    const form = await c.req.formData();
-    const payload = {
-      from: String(form.get('from') ?? ''),
-      to: String(form.get('to') ?? ''),
-      subject: String(form.get('subject') ?? ''),
-      text: String(form.get('text') ?? ''),
-      html: String(form.get('html') ?? ''),
-    };
-    const parsed = parseResendPayload(payload);
-    await processParsed(c.env, parsed);
-    return c.json({ ok: true });
+    const params = new URLSearchParams(rawBody);
+    to = params.get('to') ?? '';
+    parsed = parseResendPayload({
+      from: params.get('from') ?? '',
+      to,
+      subject: params.get('subject') ?? '',
+      text: params.get('text') ?? '',
+      html: params.get('html') ?? '',
+    });
+  } else {
+    const json = safeJson(rawBody);
+    to = typeof (json as { to?: unknown })?.to === 'string' ? (json as { to: string }).to : '';
+    parsed = parseResendPayload(json);
   }
 
-  const raw = await c.req.text();
-  const parsed = parseResendPayload(safeJson(raw));
+  // Resolver el tenant por la dirección de correo de destino (o su dominio).
+  const tenantId = to ? await getTenantByEmailRouting(c.env, to) : null;
+  if (!tenantId) {
+    logger.warn('Webhook de Resend: destinatario desconocido: se rechaza', { to });
+    return c.json({ error: 'destinatario_desconocido' }, 401);
+  }
+
+  // Verificar la firma Svix con el secreto de email de ESE tenant.
+  const secreto = await secretoWebhookDelTenant(c.env, tenantId, 'email');
+  if (!secreto) {
+    logger.warn('Webhook de Resend: tenant sin secreto de verificación', { tenantId });
+    return c.json({ error: 'webhook_not_configured' }, 503);
+  }
+  const svixSignature = c.req.header('svix-signature');
+  const svixId = c.req.header('svix-id') ?? '';
+  const svixTimestamp = c.req.header('svix-timestamp') ?? '';
+  const valido = await verifySvixSignature(secreto, svixId, svixTimestamp, rawBody, svixSignature);
+  if (!valido) {
+    logger.warn('Firma Svix de Resend inválida para el tenant', { tenantId });
+    return c.json({ error: 'invalid_signature' }, 401);
+  }
+
   await processParsed(c.env, parsed);
   return c.json({ ok: true });
 });
@@ -363,8 +399,11 @@ webhooks.post('/cobre', async (c) => {
   }
 
   if (!payment.clabe) {
+    // No se logra el payload completo (no verificado): solo el id de evento,
+    // si lo trae.
+    const eventoId = (safeJson(raw) as { id?: string })?.id ?? '<desconocido>';
     logger.warn('Webhook de Cobre sin CLABE: no se puede resolver el tenant', {
-      payment: JSON.stringify(payment),
+      evento_id: eventoId,
     });
     return c.json({ error: 'clabe_requerida' }, 400);
   }
@@ -389,16 +428,16 @@ webhooks.post('/cobre', async (c) => {
   }
 
   // 2. Verificar con el secreto de ESE tenant (never con COBRE_WEBHOOK_SECRET global).
-  const secreto = await secretoWebhookDelTenant(c.env, tenantId, 'cobre', payment.clabe);
+  const secreto = await secretoWebhookDelTenant(c.env, tenantId, 'cobre');
   if (!secreto) {
-    logger.warn('Webhook de Cobre: tenant sin secreto de verificación', { tenantId, clabe: payment.clabe });
+    logger.warn('Webhook de Cobre: tenant sin secreto de verificación', { tenantId });
     return c.json({ error: 'webhook_not_configured' }, 503);
   }
   const sig = c.req.header('x-cobre-signature') ?? c.req.header('cobre-signature') ?? '';
   if (!sig) return c.json({ error: 'missing_signature' }, 401);
   const valid = await verifyCobreHmac(secreto, raw, sig);
   if (!valid) {
-    logger.warn('Firma HMAC de Cobre inválida para el tenant', { tenantId, clabe: payment.clabe });
+    logger.warn('Firma HMAC de Cobre inválida para el tenant', { tenantId });
     return c.json({ error: 'invalid_signature' }, 401);
   }
 
@@ -426,13 +465,15 @@ webhooks.post('/conekta', async (c) => {
     return c.json({ ok: true, ignored: true });
   }
   if (!payment.clabe) {
+    const eventoId = (safeJson(raw) as { id?: string })?.id ?? '<desconocido>';
     logger.warn('Webhook de Conekta sin CLABE: no se puede resolver el tenant', {
-      clabe: payment.clabe,
+      evento_id: eventoId,
     });
     return c.json({ error: 'clabe_requerida' }, 400);
   }
 
-  // 1. Resolver el tenant por CLABE en contracts (fuente de verdad).
+  // 1. Resolver el tenant por CLABE en contracts (fuente de verdad). Nunca se
+  // usa metadata.tenant_id del payload (no verificado) para resolver el tenant.
   let tenantId: string | undefined;
   try {
     const row = await c.env.DB.prepare(
@@ -444,44 +485,25 @@ webhooks.post('/conekta', async (c) => {
   } catch {
     /* no hay fallback al tenant por defecto */
   }
-
-  const metadataTenantId =
-    typeof (parsedJson as { data?: { object?: { metadata?: { tenant_id?: string } } } })?.data?.object?.metadata?.tenant_id === 'string'
-      ? (parsedJson as { data: { object: { metadata: { tenant_id: string } } } }).data.object.metadata.tenant_id
-      : undefined;
-
-  if (metadataTenantId) {
-    if (tenantId && metadataTenantId !== tenantId) {
-      logger.warn('metadata.tenant_id no coincide con la CLABE: se rechaza', {
-        metadataTenantId,
-        clabeTenantId: tenantId,
-      });
-      return c.json({ error: 'tenant_mismatch' }, 403);
-    }
-    if (!tenantId) tenantId = metadataTenantId;
-  }
-
   if (!tenantId) {
+    const eventoId = (safeJson(raw) as { id?: string })?.id ?? '<desconocido>';
     logger.warn('Webhook de Conekta: CLABE sin tenant conocido: se rechaza', {
-      clabe: payment.clabe,
+      evento_id: eventoId,
     });
     return c.json({ error: 'tenant_desconocido' }, 401);
   }
 
   // 2. Verificar con el secreto de ESE tenant (never con CONEKTA_WEBHOOK_PUBLIC_KEY global).
-  const secreto = await secretoWebhookDelTenant(c.env, tenantId, 'conekta', payment.clabe);
+  const secreto = await secretoWebhookDelTenant(c.env, tenantId, 'conekta');
   if (!secreto) {
-    logger.warn('Webhook de Conekta: tenant sin secreto de verificación', { tenantId, clabe: payment.clabe });
+    logger.warn('Webhook de Conekta: tenant sin secreto de verificación', { tenantId });
     return c.json({ error: 'webhook_not_configured' }, 503);
   }
   const digest = c.req.header('digest') ?? c.req.header('DIGEST') ?? '';
   if (!digest) return c.json({ error: 'missing_digest' }, 401);
   const valid = await verifyConektaDigest(secreto, raw, digest);
   if (!valid) {
-    logger.warn('Firma RSA DIGEST de Conekta inválida para el tenant', {
-      tenantId,
-      clabe: payment.clabe,
-    });
+    logger.warn('Firma RSA DIGEST de Conekta inválida para el tenant', { tenantId });
     return c.json({ error: 'invalid_digest' }, 401);
   }
 

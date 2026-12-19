@@ -8,10 +8,14 @@
 
 import { parseJson } from '../services/db';
 import {
+  cargarLlavero,
   cifrarCredenciales,
   descifrarCredenciales,
-  leerSecretoCredenciales,
+  obtenerClave,
+  versionActual,
+  type AadContext,
 } from '../lib/credentials';
+import { logger } from '../lib/logger';
 import type { Env } from '../types/env';
 import type {
   Tenant,
@@ -20,6 +24,8 @@ import type {
   TenantConfigMode,
   TenantStatus,
 } from './types';
+
+export type { TenantChannelCredentials };
 
 const SQL_TENANT_POR_ID = 'SELECT * FROM tenants WHERE id = ? LIMIT 1';
 const SQL_TENANT_POR_SLUG = 'SELECT * FROM tenants WHERE slug = ? LIMIT 1';
@@ -133,31 +139,89 @@ function mapChannel(env: Env, row: TenantChannelRow): Promise<TenantChannel> {
       channel: row.channel as TenantChannel['channel'],
       provider_account_id: row.provider_account_id,
       credentials: null,
+      key_version: row.key_version ?? 1,
       status: row.status === 'inactive' ? 'inactive' : 'active',
       created_at: row.created_at,
     };
 
-    // Preferencia: columnas cifradas (post-migración 0019).
+    const llavero = await cargarLlavero(env);
+    const permitirTextoPlano = env.ALLOW_PLAINTEXT_CHANNEL_CREDENTIALS === 'true';
+
+    // Preferencia: columnas cifradas (post-migración 0020). Se descifra con la
+    // clave de la versión registrada en la fila y el AAD vinculado al tenant.
     if (row.credentials_encrypted && row.credentials_iv) {
+      if (!llavero) {
+        logger.error('Descifrado fallido: CHANNEL_CREDENTIALS_KEY no configurada', {
+          fila_id: row.id,
+          tenant_id: row.tenant_id,
+          canal: row.channel,
+          version: row.key_version,
+        });
+        return base;
+      }
+      const clave = obtenerClave(llavero, row.key_version);
+      if (!clave) {
+        logger.error('Descifrado fallido: clave de versión ausente', {
+          fila_id: row.id,
+          tenant_id: row.tenant_id,
+          canal: row.channel,
+          version: row.key_version,
+        });
+        return base;
+      }
       try {
         const texto = await descifrarCredenciales(
           row.credentials_encrypted,
           row.credentials_iv,
-          leerSecretoCredenciales(env)
+          llavero,
+          { tenantId: row.tenant_id, canal: row.channel, version: row.key_version }
         );
         base.credentials = parseJson<TenantChannelCredentials | null>(texto, null);
         return base;
-      } catch {
-        // Descifrado falló (secreto rotado o fila corrupta): fail-closed,
-        // se devuelven credenciales nulas para que el envío falle cerrado.
+      } catch (error) {
+        // Descifrado falló (clave rotada, fila corrupta o AAD no coincidente):
+        // fail-closed. Se registra la fila afectada pero nunca los valores.
+        logger.error('Descifrado de credenciales falló (fail-closed)', {
+          fila_id: row.id,
+          tenant_id: row.tenant_id,
+          canal: row.channel,
+          version: row.key_version,
+          error: error instanceof Error ? error.message : String(error),
+        });
         return base;
       }
     }
 
-    // Compatibilidad con filas escritas antes de la migración 0019: se leen
-    // en texto plano hasta que ejecute el backfill de re-cifrado.
+    // Columnas cifradas presentes pero no hay llavero cargado: no se puede
+    // descifrar, fail-closed.
+    if (row.credentials_encrypted || row.credentials_iv) {
+      logger.error('Descifrado fallido: columnas cifradas sin llavero disponible', {
+        fila_id: row.id,
+        tenant_id: row.tenant_id,
+        canal: row.channel,
+        version: row.key_version,
+      });
+      return base;
+    }
+
+    // Compatibilidad legacy: filas escritas antes de la migración 0020. La
+    // lectura en texto plano está detrás de ALLOW_PLAINTEXT_CHANNEL_CREDENTIALS
+    // (desactivada por defecto) con una advertencia por lectura.
     if (row.credentials) {
-      base.credentials = parseJson<TenantChannelCredentials | null>(row.credentials, null);
+      if (permitirTextoPlano) {
+        logger.warn('Lectura de credenciales en texto plano (legacy)', {
+          fila_id: row.id,
+          tenant_id: row.tenant_id,
+          canal: row.channel,
+        });
+        base.credentials = parseJson<TenantChannelCredentials | null>(row.credentials, null);
+      } else {
+        logger.warn('Fila con credenciales en texto plano ignorada (cifrado requerido)', {
+          fila_id: row.id,
+          tenant_id: row.tenant_id,
+          canal: row.channel,
+        });
+      }
     }
     return base;
   })();
@@ -219,20 +283,39 @@ export interface UpsertTenantChannelInput {
   channel: TenantChannel['channel'];
   status: 'active' | 'inactive';
   providerAccountId: string | null;
-  credentials: TenantChannelCredentials | null;
+  /**
+   * `undefined` = mantener las credenciales ya almacenadas (no tocar);
+   * `null` = borrar todas las credenciales del canal;
+   * objeto = guardar estas credenciales (el llamante ya hizo el merge de
+   * campos omitidos vs. nulos explícitos).
+   */
+  credentials: TenantChannelCredentials | null | undefined;
 }
 
 /**
- * Guarda la configuración de canales (`whatsapp`, `sms`, `email`) de un despacho.
- * Reemplaza las filas previas del canal para ese tenant de forma determinista.
+ * Guarda la configuración de canales de un despacho mediante upsert
+ * (`INSERT ... ON CONFLICT(id) DO UPDATE`): nunca borra y vuelve a insertar.
+ * Las credenciales nunca se escriben en texto plano.
  */
 export async function saveTenantChannels(
   env: Env,
   tenantId: string,
   items: UpsertTenantChannelInput[]
 ): Promise<TenantChannel[]> {
-  const now = new Date().toISOString();
-  const secreto = leerSecretoCredenciales(env);
+  const llavero = await cargarLlavero(env);
+  const version = llavero ? versionActual(llavero) : 1;
+  const ahora = new Date().toISOString();
+
+  const existeFila = async (channel: string) =>
+    env.DB.prepare(
+      'SELECT credentials_encrypted, credentials_iv, key_version FROM tenant_channels WHERE tenant_id = ? AND channel = ?'
+    )
+      .bind(tenantId, channel)
+      .first<{
+        credentials_encrypted: string | null;
+        credentials_iv: string | null;
+        key_version: number;
+      }>();
 
   for (const item of items) {
     const id = `tc_${tenantId}_${item.channel}`;
@@ -241,25 +324,46 @@ export async function saveTenantChannels(
         ? item.providerAccountId.trim()
         : null;
 
-    // Nunca se guarda texto plano: las credenciales se cifran antes de escribir.
     let credentialsEncrypted: string | null = null;
     let credentialsIv: string | null = null;
-    let keyVersion = 1;
-    if (item.credentials) {
+    let keyVersion = version;
+    let mantenerExistentes = false;
+
+    if (item.credentials === undefined) {
+      mantenerExistentes = true;
+    } else if (item.credentials !== null && llavero) {
       const texto = JSON.stringify(item.credentials);
-      const cifrado = await cifrarCredenciales(texto, secreto);
+      const cifrado = await cifrarCredenciales(texto, llavero, {
+        tenantId,
+        canal: item.channel,
+        version,
+      } as AadContext);
       credentialsEncrypted = cifrado.cifrado;
       credentialsIv = cifrado.iv;
       keyVersion = cifrado.version;
     }
 
-    await env.DB.prepare('DELETE FROM tenant_channels WHERE tenant_id = ? AND channel = ?')
-      .bind(tenantId, item.channel)
-      .run();
+    if (mantenerExistentes) {
+      const existente = await existeFila(item.channel);
+      if (existente) {
+        credentialsEncrypted = existente.credentials_encrypted;
+        credentialsIv = existente.credentials_iv;
+        keyVersion = existente.key_version;
+      }
+    }
 
     await env.DB.prepare(
       `INSERT INTO tenant_channels (id, tenant_id, channel, provider_account_id, credentials, credentials_encrypted, credentials_iv, key_version, status, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(id) DO UPDATE SET
+         channel = excluded.channel,
+         provider_account_id = excluded.provider_account_id,
+         credentials = excluded.credentials,
+         credentials_encrypted = excluded.credentials_encrypted,
+         credentials_iv = excluded.credentials_iv,
+         key_version = excluded.key_version,
+         status = excluded.status,
+         updated_at = excluded.updated_at`
     )
       .bind(
         id,
@@ -271,8 +375,8 @@ export async function saveTenantChannels(
         credentialsIv,
         keyVersion,
         item.status,
-        now,
-        now
+        ahora,
+        ahora
       )
       .run();
   }
@@ -305,6 +409,33 @@ export async function getTenantByProviderAccountId(
       .bind(channel, providerAccountId)
       .first<TenantRow>();
     return row ? mapTenant(row) : null;
+  } catch (error) {
+    if (esErrorDeTablaFaltante(error, ['tenant_channels'])) return null;
+    throw error;
+  }
+}
+
+/**
+ * Resuelve el tenant dueño de una dirección de correo entrante, a partir del
+ * dominio (o dirección completa) configurada en `tenant_channels.email.provider_account_id`.
+ * Nunca hay fallback a un tenant por defecto.
+ */
+export async function getTenantByEmailRouting(
+  env: Env,
+  direccion: string
+): Promise<string | null> {
+  if (!direccion || !direccion.includes('@')) return null;
+  const dominio = direccion.split('@').pop() ?? '';
+  try {
+    const row = await env.DB.prepare(
+      `SELECT c.tenant_id FROM tenant_channels c
+       WHERE c.channel = 'email' AND c.status = 'active'
+         AND (c.provider_account_id = ? OR c.provider_account_id = ?)
+       LIMIT 1`
+    )
+      .bind(dominio, direccion)
+      .first<{ tenant_id: string }>();
+    return row?.tenant_id ?? null;
   } catch (error) {
     if (esErrorDeTablaFaltante(error, ['tenant_channels'])) return null;
     throw error;

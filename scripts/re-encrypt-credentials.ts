@@ -1,102 +1,130 @@
-/**
- * Backfill único: re-cifra las credenciales en texto plano de
- * `tenant_channels` escritas antes de la migración 0019.
- *
- * Uso dentro del entorno del Worker (por ejemplo mediante `wrangler eval` o
- * un script administrativo de un solo uso), una vez configurado el secreto
- * `CHANNEL_CREDENTIALS_KEY`:
- *
- *   const { reEncryptCredentials } = require('./scripts/re-encrypt-credentials');
- *   await reEncryptCredentials({ DB, CHANNEL_CREDENTIALS_KEY });
- *
- * Es idempotente: solo toca filas con `credentials` en texto plano y
- * `credentials_encrypted` vacía.
- */
+// Re-encriptado de credenciales de canal en reposo.
+//
+// Recorre todos los tenants y, para cada fila de `tenant_channels` cuyas
+// credenciales estén cifradas con una clave_version distinta a la actual del
+// llavero, las descifra con la clave de esa versión y las vuelve a cifrar con
+// la clave actual (AES-GCM + AAD `tenant_id|canal|version`).
+//
+// Es idempotente: volver a ejecutarlo no daña filas ya al día. En modo
+// `dry_run` solo devuelve contadores sin escribir.
+//
+// Se invoca desde el endpoint de administración
+// `POST /admin/canales/credenciales/re-encriptar` (protegido con
+// `CHANNEL_CREDENTIALS_KEY`/scope `keys:manage`), nunca directamente con
+// `wrangler eval`.
+
 import {
-  cifrarCredenciales,
-  leerSecretoCredenciales,
+  cargarLlavero,
+  versionActual,
 } from '../src/lib/credentials';
+import { logger } from '../src/lib/logger';
+import { listAllTenantChannels, listTenants, saveTenantChannels } from '../src/tenancy/repository';
 import type { Env } from '../src/types/env';
 
-export interface ReEncryptResult {
-  procesadas: number;
-  cifradas: number;
-  omitidas: number;
+export interface ReEncryptCounters {
+  tenants: number;
+  filasProcesadas: number;
+  filasReencriptadas: number;
+  filasYaActualizadas: number;
+  filasSinCredenciales: number;
+  filasNoDescifrables: number;
   errores: number;
 }
 
 /**
- * Cifra en reposo todas las filas de tenant_channels que aún llevan
- * credenciales en texto plano. Devuelve un resumen; nunca imprime secretos.
+ * Re-encripta las credenciales de canal que usen una clave_version antigua.
+ *
+ * - `dryRun === true`: solo cuenta, no escribe.
+ * - `dryRun === false`: re-escribe las filas cuyo `key_version` dista de la
+ *   versión actual del llavero.
  */
 export async function reEncryptCredentials(
-  env: Pick<Env, 'DB' | 'CHANNEL_CREDENTIALS_KEY'>
-): Promise<ReEncryptResult> {
-  const secreto = leerSecretoCredenciales(env);
-  let procesadas = 0;
-  let cifradas = 0;
-  let omitidas = 0;
-  let errores = 0;
+  env: Env,
+  opts?: { dryRun?: boolean }
+): Promise<ReEncryptCounters> {
+  const llavero = await cargarLlavero(env);
+  if (!llavero) {
+    throw new Error('CHANNEL_CREDENTIALS_KEY no configurada: no se puede re-encriptar');
+  }
+  const version = versionActual(llavero);
+  const dryRun = opts?.dryRun ?? false;
 
-  const filas = await env.DB.prepare(
-    `SELECT id, tenant_id, channel, provider_account_id, credentials, credentials_encrypted, credentials_iv, key_version, status, created_at, updated_at
-     FROM tenant_channels
-     WHERE credentials IS NOT NULL AND credentials IS NOT ''
-       AND (credentials_encrypted IS NULL OR credentials_encrypted = '')
-     ORDER BY created_at ASC`
-  ).all<{
-    id: string;
-    tenant_id: string;
-    channel: string;
-    provider_account_id: string | null;
-    credentials: string;
-    credentials_encrypted: string | null;
-    credentials_iv: string | null;
-    key_version: number;
-    status: string;
-    created_at: string;
-    updated_at: string;
-  }>();
+  const counters: ReEncryptCounters = {
+    tenants: 0,
+    filasProcesadas: 0,
+    filasReencriptadas: 0,
+    filasYaActualizadas: 0,
+    filasSinCredenciales: 0,
+    filasNoDescifrables: 0,
+    errores: 0,
+  };
 
-  for (const fila of (filas.results ?? [])) {
-    procesadas++;
+  const tenants = await listTenants(env);
+  counters.tenants = tenants.length;
+
+  for (const tenant of tenants) {
     try {
-      const cifrado = await cifrarCredenciales(fila.credentials, secreto);
-      await env.DB.prepare(
-        `UPDATE tenant_channels
-         SET credentials = NULL, credentials_encrypted = ?, credentials_iv = ?, key_version = ?, updated_at = ?
-         WHERE id = ?`
-      )
-        .bind(cifrado.cifrado, cifrado.iv, cifrado.version, new Date().toISOString(), fila.id)
-        .run();
-      cifradas++;
-    } catch {
-      // Fila individual corrupta: se omite y se sigue con la siguiente;
-      // nunca se deja texto plano expuesto por un fallo parcial.
-      errores++;
+      const canales = await listAllTenantChannels(env, tenant.id);
+      for (const canal of canales) {
+        counters.filasProcesadas++;
+
+        // Sin credenciales (ni cifradas): nada que hacer.
+        if (
+          !canal.credentials &&
+          canal.key_version === 1
+        ) {
+          counters.filasSinCredenciales++;
+          continue;
+        }
+
+        // Ya está en la versión actual: idempotente, no re-escribir.
+        if (canal.key_version === version) {
+          counters.filasYaActualizadas++;
+          continue;
+        }
+
+        // Clave antigua: las credenciales ya vienen descifradas por
+        // mapChannel (plaintext). Re-criptar con la versión actual. Si no se
+        // pudo descifrar (fail-closed), credentials === null y no hay nada que
+        // re-escribir.
+        if (canal.credentials === null) {
+          counters.filasSinCredenciales++;
+          continue;
+        }
+
+        if (dryRun) {
+          counters.filasReencriptadas++;
+          continue;
+        }
+
+        try {
+          await saveTenantChannels(env, canal.tenant_id, [
+            {
+              channel: canal.channel,
+              status: canal.status,
+              providerAccountId: canal.provider_account_id,
+              credentials: canal.credentials,
+            },
+          ]);
+          counters.filasReencriptadas++;
+        } catch (error) {
+          logger.error('Re-encriptado: error guardando fila', {
+            fila_id: canal.id,
+            tenant_id: canal.tenant_id,
+            canal: canal.channel,
+            error: error instanceof Error ? error.message : String(error),
+          });
+          counters.errores++;
+        }
+      }
+    } catch (error) {
+      logger.error('Re-encriptado: error procesando tenant', {
+        tenant_id: tenant.id,
+        error: error instanceof Error ? error.message : String(error),
+      });
+      counters.errores++;
     }
   }
 
-  omitidas = procesadas - cifradas - errores;
-  return { procesadas, cifradas, omitidas, errores };
-}
-
-/** Punto de entrada cuando se ejecuta como script independiente. */
-async function main(): Promise<void> {
-  const secreto = process.env.CHANNEL_CREDENTIALS_KEY;
-  if (!secreto) {
-    console.error('Falta CHANNEL_CREDENTIALS_KEY en el entorno');
-    process.exit(1);
-  }
-
-  console.error(
-    're-encrypt-credentials: debe ejecutarse dentro del entorno del Worker con el binding DB. Ejemplo:\n'
-    + '  wrangler eval scripts/re-encrypt-credentials.ts --variable CHANNEL_CREDENTIALS_KEY=<secreto>'
-  );
-  console.error(`Secreto presente: ${secreto.length > 0}`);
-  process.exit(0);
-}
-
-if (import.meta.main) {
-  void main();
+  return counters;
 }

@@ -1,4 +1,5 @@
 import type { Env } from '../types/env';
+import type { TenantChannelCredentials } from '../tenancy/types';
 import { isDryRun } from './types';
 import { logger } from '../lib/logger';
 
@@ -8,6 +9,8 @@ export interface TestChannelInput {
   template_name?: string;
   from_number?: string;
   from_address?: string;
+  /** Credenciales propias del tenant (preferidas sobre los secretos de entorno). */
+  credentials?: TenantChannelCredentials;
 }
 
 export interface TestChannelResult {
@@ -27,10 +30,12 @@ export async function testChannelConnectivity(
   const channel = input.channel;
 
   if (channel === 'whatsapp') {
-    const apiKey = env.TELNYX_API_KEY ?? env.WHATSAPP_TOKEN;
+    const wa = input.credentials?.whatsapp;
+    const apiKey = wa?.api_key ?? wa?.token ?? env.TELNYX_API_KEY ?? env.WHATSAPP_TOKEN;
     const fromNumber =
       input.provider_account_id?.trim() ||
       input.from_number?.trim() ||
+      wa?.from_number ||
       env.TELNYX_WHATSAPP_FROM ||
       env.TELNYX_FROM_NUMBER ||
       env.WHATSAPP_PHONE_NUMBER_ID;
@@ -137,8 +142,12 @@ export async function testChannelConnectivity(
   }
 
   if (channel === 'sms') {
-    const apiKey = env.TELNYX_API_KEY;
-    const messagingProfileId = input.provider_account_id?.trim() || env.TELNYX_MESSAGING_PROFILE_ID;
+    const sms = input.credentials?.sms;
+    const apiKey = sms?.api_key ?? env.TELNYX_API_KEY;
+    const messagingProfileId =
+      input.provider_account_id?.trim() ||
+      sms?.messaging_profile_id ||
+      env.TELNYX_MESSAGING_PROFILE_ID;
 
     if (!apiKey) {
       return {
@@ -232,9 +241,13 @@ export async function testChannelConnectivity(
   }
 
   // email
-  const apiKey = env.RESEND_API_KEY?.trim();
+  const email = input.credentials?.email;
+  const apiKey = email?.api_key ?? env.RESEND_API_KEY?.trim();
   const fromEmail =
-    input.from_address?.trim() || input.provider_account_id?.trim() || env.RESEND_FROM_EMAIL;
+    input.from_address?.trim() ||
+    input.provider_account_id?.trim() ||
+    email?.from_email ||
+    env.RESEND_FROM_EMAIL;
 
   if (!apiKey) {
     return {

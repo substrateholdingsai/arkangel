@@ -11,9 +11,9 @@ import { isDryRun } from '../src/channels/types';
 import { webhooks } from '../src/routes/webhooks';
 import type { Env } from '../src/types/env';
 import type { TenantChannelRow } from '../src/tenancy/repository';
-import { cifrarCredenciales } from '../src/lib/credentials';
+import { cifrarCredenciales, cargarLlavero } from '../src/lib/credentials';
 
-const CANAL_CRED_KEY = 'clave_de_prueba_no_producir_0123456789abcdef';
+const CANAL_CRED_KEY = btoa(String.fromCharCode(...new Uint8Array(32)));
 
 function filaCanalEncriptada(
   tenantId: string,
@@ -43,7 +43,13 @@ async function filaConCredencialesCifradas(
   credenciales: Record<string, unknown>
 ): Promise<TenantChannelRow> {
   const fila = filaCanalEncriptada(tenantId, channel, providerAccountId, credenciales);
-  const cifrado = await cifrarCredenciales(JSON.stringify(credenciales), CANAL_CRED_KEY);
+  const llavero = await cargarLlavero({ CHANNEL_CREDENTIALS_KEY: CANAL_CRED_KEY });
+  if (!llavero) throw new Error('CHANNEL_CREDENTIALS_KEY no configurada en pruebas');
+  const cifrado = await cifrarCredenciales(
+    JSON.stringify(credenciales),
+    llavero,
+    { tenantId, canal: channel, version: 1 }
+  );
   fila.credentials_encrypted = cifrado.cifrado;
   fila.credentials_iv = cifrado.iv;
   return fila;

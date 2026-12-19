@@ -1,7 +1,11 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
 import { CampaignRunnerDO } from '../src/durable/campaign-runner';
 import type { CampaignDispatchV1 } from '../src/comunicacion/contrato';
 import type { Env } from '../src/types/env';
+import { cifrarCredenciales, cargarLlavero } from '../src/lib/credentials';
+
+/** Clave base64 cruda de 32 bytes (válida para CHANNEL_CREDENTIALS_KEY). */
+const CRED_KEY = btoa(String.fromCharCode(...new Uint8Array(32)));
 
 interface MockDbRows {
   comm_envios: any[];
@@ -11,14 +15,13 @@ interface MockDbRows {
   comm_templates: any[];
   comm_repep_versions: any[];
   comm_repep_numbers: any[];
-  comm_templates: any[];
   tenants: any[];
   clients: any[];
   cases: any[];
   tenant_channels: any[];
 }
 
-function createMockCampaignEnv(): { env: Env; dbRows: MockDbRows } {
+async function createMockCampaignEnv(): Promise<{ env: Env; dbRows: MockDbRows }> {
   const dbRows: MockDbRows = {
     comm_envios: [],
     usage_events: [],
@@ -96,26 +99,38 @@ function createMockCampaignEnv(): { env: Env; dbRows: MockDbRows } {
         status: 'sending',
       },
     ],
-    tenant_channels: [
-      {
-        id: 'tc_canaco_merida_whatsapp',
-        tenant_id: 'canaco_merida',
-        channel: 'whatsapp',
-        provider_account_id: '+529999253060',
-        credentials: JSON.stringify({
-          whatsapp: { api_key: 'KEY_CANACO_WA', from_number: '+529999253060' },
-        }),
-        status: 'active',
-        created_at: '2026-10-20T00:00:00Z',
-      },
-    ],
+    tenant_channels: [],
   };
+
+  // Las credenciales se almacenan CIFRADAS (never plaintext), bajo key_version 1.
+  const llavero = await cargarLlavero({ CHANNEL_CREDENTIALS_KEY: CRED_KEY });
+  if (!llavero) throw new Error('CHANNEL_CREDENTIALS_KEY no configurada en pruebas');
+  const { cifrado, iv } = await cifrarCredenciales(
+    JSON.stringify({ whatsapp: { api_key: 'KEY_CANACO_WA', from_number: '+529999253060' } }),
+    llavero,
+    { tenantId: 'canaco_merida', canal: 'whatsapp', version: 1 }
+  );
+  dbRows.tenant_channels = [
+    {
+      id: 'tc_canaco_merida_whatsapp',
+      tenant_id: 'canaco_merida',
+      channel: 'whatsapp',
+      provider_account_id: '+529999253060',
+      credentials: null,
+      credentials_encrypted: cifrado,
+      credentials_iv: iv,
+      key_version: 1,
+      status: 'active',
+      created_at: '2026-10-20T00:00:00Z',
+      updated_at: '2026-10-20T00:00:00Z',
+    },
+  ];
 
   const env: Env = {
     DRY_RUN: 'true',
     TELNYX_API_KEY: 'mock_key',
     TELNYX_FROM_NUMBER: '+529999253060',
-    CHANNEL_CREDENTIALS_KEY: 'clave_de_prueba_campaign_dispatch_0123456789abcdef',
+    CHANNEL_CREDENTIALS_KEY: CRED_KEY,
     DB: {
       prepare: (sql: string) => {
         let boundArgs: any[] = [];
@@ -221,8 +236,17 @@ function createMockCampaignEnv(): { env: Env; dbRows: MockDbRows } {
 }
 
 describe('Campaña End-to-End de 10 Contactos (WhatsApp)', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-10-29T18:00:00Z')); // 13:00 CDT: dentro de ventana, fuera de quiet hours
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
   it('aplica todas las reglas fail-closed, registra envíos, exclusiones y eventos de consumo', async () => {
-    const { env, dbRows } = createMockCampaignEnv();
+    const { env, dbRows } = await createMockCampaignEnv();
 
     // 1. Configurar consentimientos en D1:
     // Contactos 1, 2, 3: SIN consentimiento
@@ -333,5 +357,60 @@ describe('Campaña End-to-End de 10 Contactos (WhatsApp)', () => {
       expect(event.channel).toBe('whatsapp');
       expect(event.unit_cost_cents).toBe(95);
     }
+  });
+
+  it('respeta Quiet Hours: difería el envío, no cuenta como enviado y no registra uso', async () => {
+    vi.setSystemTime(new Date('2026-10-30T03:00:00Z')); // 22:00 CDT: dentro de quiet hours (21:00-08:00)
+    const { env, dbRows } = await createMockCampaignEnv();
+
+    dbRows.comm_consents.push({
+      id: 'c_quiet',
+      tenant_id: 'canaco_merida',
+      contacto: '+529990000004',
+      channel: 'whatsapp',
+      categoria: 'marketing',
+      opt_in_at: '2026-02-01T12:00:00Z',
+      opt_in_source: 'registro_agremiados_canaco',
+      revoked_at: null,
+    });
+
+    const campaignPayload: CampaignDispatchV1 = {
+      version: 'CAMPAIGN_DISPATCH_V1',
+      campaign_id: 'camp_quiet_hours',
+      motor: 'comunicacion',
+      tenant_id: 'canaco_merida',
+      canal: 'whatsapp',
+      proposito: 'promocion',
+      template_id: 'tpl_bienvenida_socio',
+      audience: [{ phone: '+529990000004', name: 'Contacto Quiet Hours' }],
+      frequency_cap: 2,
+    };
+
+    const mockState = {
+      storage: { get: async () => null, put: async () => {}, delete: async () => {} },
+    } as unknown as DurableObjectState;
+
+    const runner = new CampaignRunnerDO(mockState, env);
+    const req = new Request('http://campaign-runner/?action=start', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(campaignPayload),
+    });
+
+    const res = await runner.fetch(req);
+    expect(res.status).toBe(200);
+    const finalState = await res.json<any>();
+
+    expect(finalState.total).toBe(1);
+    expect(finalState.deferred).toBe(1);
+    expect(finalState.sent).toBe(0);
+    expect(finalState.excluded).toBe(0);
+
+    const envios = dbRows.comm_envios;
+    expect(envios).toHaveLength(1);
+    expect(envios[0].status).toBe('deferred');
+
+    // No evento de consumo: no hubo envío efectivo.
+    expect(dbRows.usage_events).toHaveLength(0);
   });
 });

@@ -6,7 +6,7 @@
  * credenciales de canal. El worker es la plataforma; el tenant es el cliente.
  */
 
-import type { ChannelName, ChannelOverride } from '../channels/types';
+import type { ChannelOverride, ChannelSetting } from '../channels/types';
 import type { Principal } from '../auth/principal';
 import type { Env } from '../types/env';
 
@@ -101,9 +101,11 @@ export type TenantChannelCredentials = ChannelOverride;
 export interface TenantChannel {
   id: string;
   tenant_id: string;
-  channel: ChannelName;
+  channel: ChannelSetting;
   provider_account_id: string | null;
   credentials: TenantChannelCredentials | null;
+  /** Versión de clave con la que se cifraron las credenciales (1 por defecto). */
+  key_version?: number;
   status: 'active' | 'inactive';
   /** Momento de alta de la fila: decide cuál gana si hay varias del mismo canal. */
   created_at: string;

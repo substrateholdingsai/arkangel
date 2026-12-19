@@ -320,7 +320,8 @@ describe('Motor de Conciliación Canónico y Cobre SPEI', () => {
         customerPhone: '+525548901234',
         amountCents: 845000,
         description: 'Folio 8841',
-      }
+      },
+      'key_test_123'
     );
 
     expect(res?.orderId).toBe('ord_spei_001');

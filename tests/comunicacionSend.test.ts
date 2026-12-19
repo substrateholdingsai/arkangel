@@ -78,6 +78,8 @@ function createMockEnv(): { env: Env; store: MockStore } {
     TELNYX_API_KEY: 'KEY_TELNYX_TEST',
     TELNYX_WHATSAPP_FROM: '+15550001111',
     DRY_RUN: 'true',
+    CHANNEL_CREDENTIALS_KEY: btoa(String.fromCharCode(...new Uint8Array(32))),
+    ALLOW_PLAINTEXT_CHANNEL_CREDENTIALS: 'true',
     DB: {
       prepare: (sql: string) => {
         return {
