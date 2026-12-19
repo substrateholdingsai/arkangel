@@ -44,16 +44,19 @@ export function parseResendPayload(payload: unknown): ParsedInbound {
 }
 
 export async function sendResendEmail(env: Env, params: SendParams): Promise<SendResult> {
-  const apiKey = (params.credentials?.email?.api_key ?? env.RESEND_API_KEY)?.trim();
-  const fromEmail = (params.credentials?.email?.from_email ?? env.RESEND_FROM_EMAIL)?.trim();
+  // Fail-closed: solo credenciales propias del tenant, sin fallback a
+  // RESEND_API_KEY / RESEND_FROM_EMAIL.
+  const email = params.credentials?.email;
+  const apiKey = email?.api_key;
+  const fromEmail = email?.from_email;
 
   if (!apiKey || !fromEmail) {
-    logger.error('Credenciales de Resend incompletas', { caseId: params.caseId });
+    logger.error('Credenciales de email incompletas para el tenant', { caseId: params.caseId });
     return {
       ok: false,
       channel: 'email',
       status: 'failed',
-      error: 'Resend no configurado',
+      error: 'Email no configurado para el tenant: falta api_key o from_email en tenant_channels',
     };
   }
 

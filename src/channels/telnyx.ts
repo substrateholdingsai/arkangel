@@ -167,14 +167,21 @@ export function parseTelnyxPayload(payload: unknown): ParsedInbound {
 }
 
 export async function sendTelnyxSms(env: Env, params: SendParams): Promise<SendResult> {
-  const apiKey = params.credentials?.sms?.api_key ?? env.TELNYX_API_KEY;
-  const messagingProfileId =
-    params.credentials?.sms?.messaging_profile_id ?? env.TELNYX_MESSAGING_PROFILE_ID;
-  const fromNumber = params.credentials?.sms?.from_number ?? env.TELNYX_FROM_NUMBER;
+  // Fail-closed: solo credenciales propias del tenant, sin fallback a
+  // TELNYX_API_KEY / TELNYX_MESSAGING_PROFILE_ID / TELNYX_FROM_NUMBER.
+  const sms = params.credentials?.sms;
+  const apiKey = sms?.api_key;
+  const messagingProfileId = sms?.messaging_profile_id;
+  const fromNumber = sms?.from_number;
 
   if (!apiKey || !messagingProfileId || !fromNumber) {
-    logger.error('Credenciales de Telnyx incompletas', { caseId: params.caseId });
-    return { ok: false, channel: 'sms', status: 'failed', error: 'Telnyx no configurado' };
+    logger.error('Credenciales de SMS incompletas para el tenant', { caseId: params.caseId });
+    return {
+      ok: false,
+      channel: 'sms',
+      status: 'failed',
+      error: 'SMS no configurado para el tenant: falta api_key, messaging_profile_id o from_number en tenant_channels',
+    };
   }
 
   if (isDryRun(env, params.dryRun)) {

@@ -7,6 +7,11 @@
  */
 
 import { parseJson } from '../services/db';
+import {
+  cifrarCredenciales,
+  descifrarCredenciales,
+  leerSecretoCredenciales,
+} from '../lib/credentials';
 import type { Env } from '../types/env';
 import type {
   Tenant,
@@ -54,12 +59,15 @@ interface TenantRow {
   comm_optout_scope?: string | null;
 }
 
-interface TenantChannelRow {
+export interface TenantChannelRow {
   id: string;
   tenant_id: string;
   channel: string;
   provider_account_id: string | null;
   credentials: string | null;
+  credentials_encrypted: string | null;
+  credentials_iv: string | null;
+  key_version: number;
   status: string;
   created_at: string;
 }
@@ -117,16 +125,42 @@ function mapJerarquia(row: TenantRow): Partial<Tenant> {
   return out;
 }
 
-function mapChannel(row: TenantChannelRow): TenantChannel {
-  return {
-    id: row.id,
-    tenant_id: row.tenant_id,
-    channel: row.channel as TenantChannel['channel'],
-    provider_account_id: row.provider_account_id,
-    credentials: parseJson<TenantChannelCredentials | null>(row.credentials, null),
-    status: row.status === 'inactive' ? 'inactive' : 'active',
-    created_at: row.created_at,
-  };
+function mapChannel(env: Env, row: TenantChannelRow): Promise<TenantChannel> {
+  return (async () => {
+    const base: TenantChannel = {
+      id: row.id,
+      tenant_id: row.tenant_id,
+      channel: row.channel as TenantChannel['channel'],
+      provider_account_id: row.provider_account_id,
+      credentials: null,
+      status: row.status === 'inactive' ? 'inactive' : 'active',
+      created_at: row.created_at,
+    };
+
+    // Preferencia: columnas cifradas (post-migración 0019).
+    if (row.credentials_encrypted && row.credentials_iv) {
+      try {
+        const texto = await descifrarCredenciales(
+          row.credentials_encrypted,
+          row.credentials_iv,
+          leerSecretoCredenciales(env)
+        );
+        base.credentials = parseJson<TenantChannelCredentials | null>(texto, null);
+        return base;
+      } catch {
+        // Descifrado falló (secreto rotado o fila corrupta): fail-closed,
+        // se devuelven credenciales nulas para que el envío falle cerrado.
+        return base;
+      }
+    }
+
+    // Compatibilidad con filas escritas antes de la migración 0019: se leen
+    // en texto plano hasta que ejecute el backfill de re-cifrado.
+    if (row.credentials) {
+      base.credentials = parseJson<TenantChannelCredentials | null>(row.credentials, null);
+    }
+    return base;
+  })();
 }
 
 /**
@@ -160,7 +194,7 @@ export async function listTenantChannels(env: Env, tenantId: string): Promise<Te
   const result = await env.DB.prepare(SQL_CANALES_DEL_TENANT)
     .bind(tenantId)
     .all<TenantChannelRow>();
-  return (result.results ?? []).map(mapChannel);
+  return Promise.all((result.results ?? []).map((row) => mapChannel(env, row)));
 }
 
 /**
@@ -174,7 +208,7 @@ export async function listAllTenantChannels(env: Env, tenantId: string): Promise
     )
       .bind(tenantId)
       .all<TenantChannelRow>();
-    return (result.results ?? []).map(mapChannel);
+    return Promise.all((result.results ?? []).map((row) => mapChannel(env, row)));
   } catch (error) {
     if (esErrorDeTablaFaltante(error, ['tenant_channels'])) return [];
     throw error;
@@ -198,23 +232,48 @@ export async function saveTenantChannels(
   items: UpsertTenantChannelInput[]
 ): Promise<TenantChannel[]> {
   const now = new Date().toISOString();
+  const secreto = leerSecretoCredenciales(env);
+
   for (const item of items) {
     const id = `tc_${tenantId}_${item.channel}`;
     const providerAccountId =
       item.providerAccountId && item.providerAccountId.trim()
         ? item.providerAccountId.trim()
         : null;
-    const credentialsJson = item.credentials ? JSON.stringify(item.credentials) : null;
+
+    // Nunca se guarda texto plano: las credenciales se cifran antes de escribir.
+    let credentialsEncrypted: string | null = null;
+    let credentialsIv: string | null = null;
+    let keyVersion = 1;
+    if (item.credentials) {
+      const texto = JSON.stringify(item.credentials);
+      const cifrado = await cifrarCredenciales(texto, secreto);
+      credentialsEncrypted = cifrado.cifrado;
+      credentialsIv = cifrado.iv;
+      keyVersion = cifrado.version;
+    }
 
     await env.DB.prepare('DELETE FROM tenant_channels WHERE tenant_id = ? AND channel = ?')
       .bind(tenantId, item.channel)
       .run();
 
     await env.DB.prepare(
-      `INSERT INTO tenant_channels (id, tenant_id, channel, provider_account_id, credentials, status, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+      `INSERT INTO tenant_channels (id, tenant_id, channel, provider_account_id, credentials, credentials_encrypted, credentials_iv, key_version, status, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     )
-      .bind(id, tenantId, item.channel, providerAccountId, credentialsJson, item.status, now, now)
+      .bind(
+        id,
+        tenantId,
+        item.channel,
+        providerAccountId,
+        null,
+        credentialsEncrypted,
+        credentialsIv,
+        keyVersion,
+        item.status,
+        now,
+        now
+      )
       .run();
   }
 

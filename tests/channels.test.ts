@@ -10,6 +10,133 @@ import { testChannelConnectivity } from '../src/channels/diagnostics';
 import { isDryRun } from '../src/channels/types';
 import { webhooks } from '../src/routes/webhooks';
 import type { Env } from '../src/types/env';
+import type { TenantChannelRow } from '../src/tenancy/repository';
+import { cifrarCredenciales } from '../src/lib/credentials';
+
+const CANAL_CRED_KEY = 'clave_de_prueba_no_producir_0123456789abcdef';
+
+function filaCanalEncriptada(
+  tenantId: string,
+  channel: 'whatsapp' | 'sms',
+  providerAccountId: string,
+  credenciales: Record<string, unknown>,
+  version = 1
+): TenantChannelRow {
+  return {
+    id: `tc_${tenantId}_${channel}`,
+    tenant_id: tenantId,
+    channel,
+    provider_account_id: providerAccountId,
+    credentials: null,
+    credentials_encrypted: '',
+    credentials_iv: '',
+    key_version: version,
+    status: 'active',
+    created_at: '2026-10-01T00:00:00Z',
+  };
+}
+
+async function filaConCredencialesCifradas(
+  tenantId: string,
+  channel: 'whatsapp' | 'sms',
+  providerAccountId: string,
+  credenciales: Record<string, unknown>
+): Promise<TenantChannelRow> {
+  const fila = filaCanalEncriptada(tenantId, channel, providerAccountId, credenciales);
+  const cifrado = await cifrarCredenciales(JSON.stringify(credenciales), CANAL_CRED_KEY);
+  fila.credentials_encrypted = cifrado.cifrado;
+  fila.credentials_iv = cifrado.iv;
+  return fila;
+}
+
+const tenantAlfa = {
+  id: 't_alfa',
+  slug: 'alfa',
+  nombre: 'Alfa, S.A. de C.V.',
+  status: 'active',
+  config_mode: 'platform_env',
+  razon_social: 'Alfa, S.A. de C.V.',
+  condusef_registro: '111',
+  allowed_payment_domains: 'paga.alfa.mx',
+  tz: 'America/Mexico_City',
+  send_window_start: 8,
+  send_window_end: 22,
+  max_contacts_per_day: 3,
+  legal_monto_tolerancia_cents: 0,
+  legal_horario_en_respuestas: 0,
+  rate_limit_rpm: 42,
+  dedupe_window_hours: 24,
+  score_amount_ceiling_cents: 200000,
+  agent_mode: 'supervised',
+  agent_auto_threshold_cents: 200000,
+  dry_run: 0,
+  cron_auto_fire: 0,
+  is_default: 0,
+  created_at: '2026-10-01T00:00:00Z',
+  updated_at: '2026-10-01T00:00:00Z',
+};
+
+const kvStore = new Map<string, string>();
+const kvMock = {
+  get: async (key: string): Promise<string | null> => kvStore.get(key) ?? null,
+  put: async (key: string, value: string): Promise<void> => {
+    kvStore.set(key, value);
+  },
+  delete: async (key: string): Promise<void> => {
+    kvStore.delete(key);
+  },
+} as unknown as KVNamespace;
+
+function envConD1(d1: unknown): Env {
+  // `d1.prepare` siempre se invoca como método para que `this` (canales/tenants)
+  // no se pierda aunque el llamante destruya la referencia.
+  const db = { prepare: (sql: string) => (d1 as FakeD1Webhook).prepare(sql) };
+  return {
+    CHANNEL_CREDENTIALS_KEY: CANAL_CRED_KEY,
+    DB: db as unknown as D1Database,
+    KV: kvMock,
+  } as unknown as Env;
+}
+
+/**
+ * D1 mínimo para los webhooks: resuelve tenants por canal + provider_account_id
+ * (`getTenantByProviderAccountId`) y lista los canales de un tenant
+ * (`listTenantChannels`). Cualquier otra consulta devuelve vacío.
+ */
+class FakeD1Webhook {
+  constructor(private tenants: Record<string, unknown>[], private canales: TenantChannelRow[]) {}
+
+  prepare(sql: string) {
+    const limpio = sql.replace(/\s+/g, ' ').trim();
+    const canales = this.canales;
+    const tenants = this.tenants;
+    const responder = (args: unknown[]): unknown[] => {
+      if (limpio.includes('FROM tenants t')) {
+        const [canal, cuenta] = args as [string, string];
+        const fila = canales.find(
+          (c) => c.channel === canal && c.provider_account_id === cuenta && c.status === 'active'
+        );
+        const t = fila ? tenants.find((t) => t.id === fila.tenant_id) : undefined;
+        return t ? [t] : [];
+      }
+      if (limpio.includes('FROM tenant_channels')) {
+        const [tenantId] = args as [string];
+        return canales.filter((c) => c.tenant_id === tenantId && c.status === 'active');
+      }
+      return [];
+    };
+    return {
+      all: async () => ({ results: responder([]) }),
+      first: async () => responder([])[0] ?? null,
+      run: async () => ({ success: true }),
+      bind: (...args: unknown[]) => ({
+        all: async () => ({ results: responder(args) }),
+        first: async () => responder(args)[0] ?? null,
+        run: async () => ({ success: true }),
+      }),
+    };
+  }
+}
 
 describe('parseWhatsAppPayload', () => {
   const payload = {
@@ -87,9 +214,27 @@ describe('parseWhatsAppPayload', () => {
     expect(parseWhatsAppPayload(null).statuses).toEqual([]);
   });
 
-  it('verifica la firma HMAC-SHA256 de Meta (X-Hub-Signature-256) y rechaza firmas inválidas en POST /webhooks/whatsapp', async () => {
-    const rawBody = JSON.stringify({ object: 'whatsapp_business_account', entry: [] });
+  it('verifica la firma HMAC-SHA256 de Meta con el secreto del tenant resuelto por phone_number_id', async () => {
     const appSecret = 'meta_secret_key_test_123';
+    const rawBody = JSON.stringify({
+      object: 'whatsapp_business_account',
+      entry: [
+        {
+          changes: [
+            {
+              field: 'messages',
+              value: {
+                messaging_product: 'whatsapp',
+                metadata: { display_phone_number: '15550001111', phone_number_id: 'PID' },
+                contacts: [],
+                messages: [],
+                statuses: [],
+              },
+            },
+          ],
+        },
+      ],
+    });
 
     const enc = new TextEncoder();
     const key = await crypto.subtle.importKey(
@@ -111,39 +256,70 @@ describe('parseWhatsAppPayload', () => {
     );
     expect(await verifyWhatsAppSignature(appSecret, rawBody, null)).toBe(false);
 
-    const envWithSecret = { WHATSAPP_APP_SECRET: appSecret } as unknown as Env;
-
-    // Sin cabecera -> 401 missing_signature
-    const resMissing = await webhooks.request(
-      '/whatsapp',
-      { method: 'POST', body: rawBody },
-      envWithSecret
+    // El tenant de `PID` está en `t_alfa` y su secreto es `appSecret` (cifrado en reposo).
+    const d1 = new FakeD1Webhook(
+      [tenantAlfa],
+      [await filaConCredencialesCifradas('t_alfa', 'whatsapp', 'PID', {
+        whatsapp: { webhook_secret: appSecret },
+      })]
     );
-    expect(resMissing.status).toBe(401);
+    const env = envConD1(d1);
 
-    // Con firma alterada -> 401 invalid_signature
-    const resInvalid = await webhooks.request(
-      '/whatsapp',
-      {
+    const logged: string[] = [];
+    const logSpy = vi.spyOn(console, 'log').mockImplementation((m: unknown) => logged.push(String(m)));
+
+    try {
+      // Número de destino desconocido -> 401, nunca se usa el tenant por defecto.
+      const cuerpoDesconocido = JSON.stringify({
+        object: 'whatsapp_business_account',
+        entry: [
+          {
+            changes: [
+              {
+                field: 'messages',
+                value: {
+                  messaging_product: 'whatsapp',
+                  metadata: { phone_number_id: 'PID_DESCONOCIDO' },
+                  messages: [],
+                  statuses: [],
+                },
+              },
+            ],
+          },
+        ],
+      });
+      const resUnknown = await webhooks.request('/whatsapp', { method: 'POST', body: cuerpoDesconocido }, env);
+      logSpy.mockRestore();
+      expect(resUnknown.status).toBe(401);
+
+      // Sin cabecera de firma -> 401 missing_signature.
+      const resMissing = await webhooks.request('/whatsapp', { method: 'POST', body: rawBody }, env);
+      expect(resMissing.status).toBe(401);
+
+      // Firma alterada -> 401 invalid_signature.
+      const resInvalid = await webhooks.request('/whatsapp', {
         method: 'POST',
         headers: { 'x-hub-signature-256': `sha256=${'a'.repeat(64)}` },
         body: rawBody,
-      },
-      envWithSecret
-    );
-    expect(resInvalid.status).toBe(401);
+      }, env);
+      expect(resInvalid.status).toBe(401);
 
-    // Con firma válida -> 200 ok
-    const resValid = await webhooks.request(
-      '/whatsapp',
-      {
+      // Firma válida con el secreto del tenant resuelto -> 200.
+      const resValid = await webhooks.request('/whatsapp', {
         method: 'POST',
         headers: { 'x-hub-signature-256': validHeader },
         body: rawBody,
-      },
-      envWithSecret
-    );
-    expect(resValid.status).toBe(200);
+      }, env);
+      expect(resValid.status).toBe(200);
+      expect(await resValid.json()).toEqual({ ok: true });
+
+      // Las credenciales nunca aparecen en la respuesta ni en los logs.
+      const textoLogs = logged.join('\n');
+      expect(textoLogs).not.toContain(appSecret);
+      expect(textoLogs).not.toContain(CANAL_CRED_KEY);
+    } finally {
+      logSpy.mockRestore();
+    }
   });
 });
 
@@ -242,6 +418,7 @@ describe('sendWhatsApp vía Telnyx', () => {
 
   it('respeta DRY_RUN sin invocar red', async () => {
     const env = {
+      CHANNEL_CREDENTIALS_KEY: CANAL_CRED_KEY,
       TELNYX_API_KEY: 'test_key',
       TELNYX_FROM_NUMBER: '+5215550001111',
       DRY_RUN: 'true',
@@ -251,6 +428,7 @@ describe('sendWhatsApp vía Telnyx', () => {
       body: 'hola',
       caseId: 'c1',
       clientId: 'cl1',
+      credentials: { whatsapp: { api_key: 'KEY_TELNYX_TENANT', from_number: '+5215550001111' } },
     });
     expect(res.ok).toBe(true);
     expect(res.channel).toBe('whatsapp');
@@ -285,6 +463,8 @@ describe('sendWhatsApp vía Telnyx', () => {
 
     try {
       const env = {
+        CHANNEL_CREDENTIALS_KEY: CANAL_CRED_KEY,
+        // Las claves de la plataforma están presentes pero NO se leen para el envío.
         TELNYX_API_KEY: 'KEY_TELNYX_SECRET',
         TELNYX_WHATSAPP_FROM: '+5215559876543',
       } as unknown as Env;
@@ -294,13 +474,16 @@ describe('sendWhatsApp vía Telnyx', () => {
         body: 'Aviso de cobranza Arkangel',
         caseId: 'case_42',
         clientId: 'client_7',
+        credentials: {
+          whatsapp: { api_key: 'KEY_TELNYX_TENANT', from_number: '+5215559876543' },
+        },
       });
 
       expect(res.ok).toBe(true);
       expect(res.channel).toBe('whatsapp');
       expect(res.providerId).toBe('telnyx_wa_msg_999');
       expect(requestedUrl).toBe('https://api.telnyx.com/v2/messages/whatsapp');
-      expect(requestedHeaders['Authorization']).toBe('Bearer KEY_TELNYX_SECRET');
+      expect(requestedHeaders['Authorization']).toBe('Bearer KEY_TELNYX_TENANT');
       expect(requestedBody.from).toBe('+5215559876543');
       expect(requestedBody.to).toBe('+525511223344');
       expect(requestedBody.whatsapp_message?.text?.body).toBe('Aviso de cobranza Arkangel');
@@ -309,7 +492,37 @@ describe('sendWhatsApp vía Telnyx', () => {
     }
   });
 
-  it('valida firma Ed25519 de Telnyx en /webhooks/whatsapp', async () => {
+  it('sendWhatsApp falla fail-closed aunque haya claves de plataforma sin credenciales del tenant', async () => {
+    const originalFetch = globalThis.fetch;
+    let fetchCalled = false;
+    globalThis.fetch = (async () => {
+      fetchCalled = true;
+      return new Response(JSON.stringify({ data: { id: 'x' } }), { status: 200 });
+    }) as unknown as typeof fetch;
+
+    try {
+      const env = {
+        CHANNEL_CREDENTIALS_KEY: CANAL_CRED_KEY,
+        TELNYX_API_KEY: 'KEY_TELNYX_SECRET',
+        TELNYX_WHATSAPP_FROM: '+5215559876543',
+      } as unknown as Env;
+
+      const res = await sendWhatsApp(env, {
+        to: '+525511223344',
+        body: 'hola',
+        caseId: 'c1',
+        clientId: 'cl1',
+      });
+
+      expect(res.ok).toBe(false);
+      expect(res.status).toBe('failed');
+      expect(fetchCalled).toBe(false);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  it('valida firma Ed25519 de Telnyx con el secreto del tenant resuelto por el número destino', async () => {
     const keyPair = (await crypto.subtle.generateKey('Ed25519', true, [
       'sign',
       'verify',
@@ -333,40 +546,75 @@ describe('sendWhatsApp vía Telnyx', () => {
     const signatureBytes = await crypto.subtle.sign('Ed25519', keyPair.privateKey, signedData);
     const sigBase64 = btoa(String.fromCharCode(...new Uint8Array(signatureBytes)));
 
-    const envWithTelnyx = {
-      TELNYX_WEBHOOK_PUBLIC_KEY: pubKeyBase64,
-    } as unknown as Env;
+    // El tenant de `+5215559998888` es `t_alfa` y su clave pública es `pubKeyBase64`.
+    const d1 = new FakeD1Webhook(
+      [tenantAlfa],
+      [
+        await filaConCredencialesCifradas('t_alfa', 'whatsapp', '+5215559998888', {
+          whatsapp: { webhook_secret: pubKeyBase64 },
+        }),
+      ]
+    );
+    const env = envConD1(d1);
 
-    // Con firma Ed25519 válida -> 200 ok
-    const resValid = await webhooks.request(
-      '/whatsapp',
-      {
+    const logged: string[] = [];
+    const logSpy = vi.spyOn(console, 'log').mockImplementation((m: unknown) => logged.push(String(m)));
+
+    try {
+      // Número destino desconocido -> 401, sin fallback al tenant por defecto.
+      const cuerpoDesconocido = JSON.stringify({
+        data: {
+          event_type: 'message.received',
+          payload: {
+            type: 'WHATSAPP',
+            id: 'wa_webhook_2',
+            from: { phone_number: '+525512345678' },
+            to: [{ phone_number: '+5215550000000' }],
+            text: 'hola',
+          },
+        },
+      });
+      const resDesconocido = await webhooks.request('/whatsapp', {
+        method: 'POST',
+        headers: {
+          'telnyx-signature-ed25519': sigBase64,
+          'telnyx-timestamp': timestamp,
+        },
+        body: cuerpoDesconocido,
+      }, env);
+      logSpy.mockRestore();
+      expect(resDesconocido.status).toBe(401);
+
+      // Firma de otra clave (no es el secreto de este tenant) -> 401 invalid_signature.
+      const otraClave = btoa('x'.repeat(32));
+      const resOtraClave = await webhooks.request('/whatsapp', {
+        method: 'POST',
+        headers: {
+          'telnyx-signature-ed25519': otraClave,
+          'telnyx-timestamp': timestamp,
+        },
+        body: rawPayload,
+      }, env);
+      expect(resOtraClave.status).toBe(401);
+
+      // Con firma Ed25519 válida del tenant -> 200 ok.
+      const resValid = await webhooks.request('/whatsapp', {
         method: 'POST',
         headers: {
           'telnyx-signature-ed25519': sigBase64,
           'telnyx-timestamp': timestamp,
         },
         body: rawPayload,
-      },
-      envWithTelnyx
-    );
-    expect(resValid.status).toBe(200);
+      }, env);
+      expect(resValid.status).toBe(200);
+      expect(await resValid.json()).toEqual({ ok: true });
 
-    // Con firma Ed25519 alterada -> 401 invalid_signature
-    const invalidSigBase64 = btoa('a'.repeat(64));
-    const resInvalid = await webhooks.request(
-      '/whatsapp',
-      {
-        method: 'POST',
-        headers: {
-          'telnyx-signature-ed25519': invalidSigBase64,
-          'telnyx-timestamp': timestamp,
-        },
-        body: rawPayload,
-      },
-      envWithTelnyx
-    );
-    expect(resInvalid.status).toBe(401);
+      const textoLogs = logged.join('\n');
+      expect(textoLogs).not.toContain(pubKeyBase64);
+      expect(textoLogs).not.toContain(CANAL_CRED_KEY);
+    } finally {
+      logSpy.mockRestore();
+    }
   });
 });
 

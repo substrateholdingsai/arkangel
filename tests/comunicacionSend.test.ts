@@ -10,6 +10,7 @@ interface MockStore {
   comm_templates: any[];
   comm_envios: any[];
   tenants: any[];
+  canales: any[];
 }
 
 function createMockEnv(): { env: Env; store: MockStore } {
@@ -34,6 +35,19 @@ function createMockEnv(): { env: Env; store: MockStore } {
       },
     ],
     comm_envios: [],
+    canales: [
+      {
+        id: 'tc_temozonia_whatsapp',
+        tenant_id: 'temozonia',
+        channel: 'whatsapp',
+        provider_account_id: '+15550001111',
+        credentials: JSON.stringify({
+          whatsapp: { api_key: 'KEY_TELNYX_TEST', from_number: '+15550001111' },
+        }),
+        status: 'active',
+        created_at: '2026-10-01T00:00:00Z',
+      },
+    ],
     tenants: [
       {
         id: 'temozonia',
@@ -97,6 +111,14 @@ function createMockEnv(): { env: Env; store: MockStore } {
                 return null as T;
               },
               all: async <T>() => {
+                if (sql.includes('FROM tenant_channels')) {
+                  const [tid] = args;
+                  return {
+                    results: store.canales.filter(
+                      (c) => c.tenant_id === tid && c.status === 'active'
+                    ) as T[],
+                  };
+                }
                 if (sql.includes('FROM tenants WHERE parent_tenant_id = ?')) {
                   return { results: [] as T[] };
                 }

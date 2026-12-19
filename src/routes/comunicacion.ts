@@ -40,7 +40,8 @@ import {
   insertarLoteRepep,
   activarVersionRepep,
 } from '../services/repep';
-import { getTenantById, getTenantBySlug } from '../tenancy/repository';
+import { getTenantById, getTenantBySlug, listTenantChannels } from '../tenancy/repository';
+import { mergeChannelCredentials } from '../tenancy/channels';
 import type { Tenant } from '../tenancy/types';
 
 export const comunicacion = new Hono<{ Bindings: Env; Variables: AuthVars }>();
@@ -566,6 +567,10 @@ comunicacion.post('/comunicacion/send', async (c) => {
   const org = await resolverOrganizacion(env, tenant);
   const marca = tenant.nombre ?? tenant.razon_social ?? tenant.slug ?? tenant.id;
 
+  // Credenciales propias del tenant para el despacho de este mensaje.
+  const canales = await listTenantChannels(env, tenant.id);
+  const credenciales = mergeChannelCredentials(canales);
+
   // Normalizar destinatario (si es teléfono o email)
   const isEmail = payload.channel === 'email' || payload.to.includes('@');
   const normalizedTo = isEmail ? payload.to.trim().toLowerCase() : normalizePhone(payload.to);
@@ -656,6 +661,7 @@ comunicacion.post('/comunicacion/send', async (c) => {
     campaignId: 'transactional',
     dryRun: payload.dry_run,
     template: metaTemplateRef,
+    credentials: credenciales,
   });
 
   // 5. Registrar en la bitácora comm_envios

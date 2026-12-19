@@ -316,9 +316,12 @@ class FakeOperatorD1 {
         channel: args[2],
         provider_account_id: args[3],
         credentials: args[4],
-        status: args[5],
-        created_at: args[6],
-        updated_at: args[7],
+        credentials_encrypted: args[5],
+        credentials_iv: args[6],
+        key_version: args[7],
+        status: args[8],
+        created_at: args[9],
+        updated_at: args[10],
       });
     }
     if (sql.startsWith('DELETE FROM contract_cfdi WHERE tenant_id = ? AND contract_id = ?')) {
@@ -355,6 +358,8 @@ function makeEnv(db: FakeOperatorD1): Env {
     ALLOWED_PAYMENT_DOMAINS: 'arksystems.site',
     LEGAL_MONTO_TOLERANCIA_CENTS: '0',
     LEGAL_HORARIO_EN_RESPUESTAS: 'false',
+    /** Clave de prueba para cifrado de credenciales de canal en reposo. */
+    CHANNEL_CREDENTIALS_KEY: 'clave_de_prueba_cifrado_canales_0123456789abcdef',
   } as unknown as Env;
 }
 

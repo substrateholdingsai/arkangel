@@ -11,6 +11,19 @@ describe('Ark Commerce ↔ Arkangel E2E Integration Bridge', () => {
       comm_suppressions: [] as any[],
       comm_templates: [] as any[],
       comm_envios: [] as any[],
+      canales: [
+        {
+          id: 'tc_temozonia_whatsapp',
+          tenant_id: 'temozonia',
+          channel: 'whatsapp',
+          provider_account_id: '+15551234567',
+          credentials: JSON.stringify({
+            whatsapp: { api_key: 'KEY_TELNYX_MOCK', from_number: '+15551234567' },
+          }),
+          status: 'active',
+          created_at: '2026-10-01T00:00:00Z',
+        },
+      ],
       tenants: [
         {
           id: 'temozonia',
@@ -64,6 +77,14 @@ describe('Ark Commerce ↔ Arkangel E2E Integration Bridge', () => {
                   return null as T;
                 },
                 all: async <T>() => {
+                  if (sql.includes('FROM tenant_channels')) {
+                    const [tid] = args;
+                    return {
+                      results: store.canales.filter(
+                        (c) => c.tenant_id === tid && c.status === 'active'
+                      ) as T[],
+                    };
+                  }
                   return { results: [] as T[] };
                 },
                 run: async () => {

@@ -261,27 +261,21 @@ async function sendMetaWhatsApp(
 }
 
 export async function sendWhatsApp(env: Env, params: SendParams): Promise<SendResult> {
-  const apiKey =
-    params.credentials?.whatsapp?.api_key ??
-    env.TELNYX_API_KEY ??
-    params.credentials?.sms?.api_key ??
-    params.credentials?.whatsapp?.token ??
-    env.WHATSAPP_TOKEN;
-
-  const fromNumber =
-    params.credentials?.whatsapp?.from_number ??
-    params.credentials?.whatsapp?.phone_number_id ??
-    env.TELNYX_WHATSAPP_FROM ??
-    env.TELNYX_FROM_NUMBER ??
-    env.WHATSAPP_PHONE_NUMBER_ID;
+  // Fail-closed: solo credenciales propias del tenant, sin fallback a
+  // TELNYX_API_KEY / TELNYX_WHATSAPP_FROM / TELNYX_FROM_NUMBER /
+  // WHATSAPP_TOKEN / WHATSAPP_PHONE_NUMBER_ID.
+  const wa = params.credentials?.whatsapp;
+  const apiKey = wa?.api_key ?? wa?.token;
+  const phoneNumberId = wa?.phone_number_id;
+  const fromNumber = wa?.from_number ?? phoneNumberId;
 
   if (!apiKey || !fromNumber) {
-    logger.error('Credenciales de WhatsApp incompletas', { caseId: params.caseId });
+    logger.error('Credenciales de WhatsApp incompletas para el tenant', { caseId: params.caseId });
     return {
       ok: false,
       channel: 'whatsapp',
       status: 'failed',
-      error: 'WhatsApp no configurado (Telnyx API key o número remitente faltante)',
+      error: 'WhatsApp no configurado para el tenant: falta api_key/token o from_number en tenant_channels',
     };
   }
 
@@ -295,14 +289,14 @@ export async function sendWhatsApp(env: Env, params: SendParams): Promise<SendRe
     };
   }
 
-  const templateName = params.credentials?.whatsapp?.template_name ?? env.WHATSAPP_TEMPLATE_NAME;
-  const templateLang = params.credentials?.whatsapp?.template_lang ?? env.WHATSAPP_TEMPLATE_LANG;
+  const templateName = wa?.template_name;
+  const templateLang = wa?.template_lang;
 
-  // Si se configuró específicamente un token de Meta Graph (prefijo EAA) y WHATSAPP_PHONE_NUMBER_ID
-  if (apiKey.startsWith('EAA') && env.WHATSAPP_PHONE_NUMBER_ID) {
+  // Si se configuró específicamente un token de Meta Graph (prefijo EAA) y el phone_number_id del tenant
+  if (apiKey.startsWith('EAA') && phoneNumberId) {
     return sendMetaWhatsApp(
       apiKey,
-      env.WHATSAPP_PHONE_NUMBER_ID,
+      phoneNumberId,
       env,
       params,
       templateName,
