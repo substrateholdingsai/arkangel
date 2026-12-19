@@ -8,6 +8,7 @@ import {
   dialCall,
   generateWebRTCCredentials,
   transferCall,
+  type TelnyxCallConfig,
 } from '../channels/telnyxVoice';
 import { formatMXN, formatMXNShort } from '../lib/money';
 import { maskPhone } from '../lib/phone';
@@ -777,17 +778,31 @@ api.post('/cases/:id/call', async (c) => {
     const isPstnMode = payload.dial === true || payload.mode === 'telnyx' || isAiMode;
 
     if (isPstnMode) {
+      // Credenciales de voz propias del tenant (fail-closed: sin override no
+      // se marca). El assistant_id sale de credentials.voice, nunca del env.
+      const vozRow = ctx.channels.find((ch) => ch.channel === 'voice' && ch.status === 'active');
+      const vozCreds = vozRow?.credentials?.voice as
+        | { api_key?: string; from_number?: string; connection_id?: string; assistant_id?: string; escalation_number?: string; webhook_secret?: string }
+        | undefined;
+      const voiceOverride: TelnyxCallConfig = {
+        apiKey: vozCreds?.api_key,
+        fromNumber: vozCreds?.from_number,
+        connectionId: vozCreds?.connection_id,
+        assistantId: vozCreds?.assistant_id,
+        escalationNumber: vozCreds?.escalation_number,
+      };
+
       const dialRes = await dialCall(c.env, {
         to: targetPhone,
         amd: true,
-        assistantId: isAiMode ? c.env.TELNYX_ASSISTANT_ID : undefined,
+        assistantId: voiceOverride.assistantId,
         greeting: isAiMode ? guionApertura : undefined,
         customHeaders: {
           'X-Case-ID': item.id,
           'X-Tenant-ID': ctx.tenantId,
           'X-Mode': isAiMode ? 'ai_assistant' : 'operator',
         },
-      });
+      }, voiceOverride);
       if (dialRes.ok && dialRes.callControlId) {
         callControlId = dialRes.callControlId;
         dialStatus = isAiMode ? 'ai_assistant_dialing' : 'dialing';

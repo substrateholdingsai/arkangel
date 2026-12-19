@@ -21,8 +21,9 @@ const enc = new TextEncoder();
  * separada por espacios). El signing secret es `whsec_<base64>`: se quita el
  * prefijo `whsec_` y el resto se decodifica de base64 a bytes para usarlo como
  * clave HMAC-SHA256. La firma es base64 (no hex) sobre
- * `${svix-id}.${svix-timestamp}.${rawBody}`. Se rechazan timestamps con más de
- * 5 minutos de diferencia respecto al reloj actual.
+ * `${svix-id}.${svix-timestamp}.${rawBody}`. `svix-timestamp` va en segundos
+ * (no milisegundos), y se rechazan timestamps con más de 300 segundos de
+ * diferencia respecto al reloj actual.
  */
 export async function verifySvixSignature(
   signingSecret: string,
@@ -43,12 +44,12 @@ export async function verifySvixSignature(
     return false;
   }
 
-  // Marca temporal: rechazar si está fuera de ±5 minutos.
-  const tsMs = Number.parseInt(timestamp, 10);
-  if (!Number.isFinite(tsMs)) return false;
-  const ahora = Date.now();
-  const cincoMinutos = 5 * 60 * 1000;
-  if (Math.abs(ahora - tsMs) > cincoMinutos) return false;
+  // Marca temporal (segundos): rechazar si está fuera de ±300 segundos.
+  const ts = Number.parseInt(timestamp, 10);
+  if (!Number.isFinite(ts)) return false;
+  const ahora = Math.floor(Date.now() / 1000);
+  const tolerancia = 300;
+  if (Math.abs(ahora - ts) > tolerancia) return false;
 
   const contenidoFirmado = `${id}.${timestamp}.${payload}`;
 

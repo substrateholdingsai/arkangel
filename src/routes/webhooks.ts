@@ -7,6 +7,7 @@ import {
   isTelnyxVoiceEvent,
   parseTelnyxVoiceEvent,
   processTelnyxVoiceEvent,
+  type TelnyxCallConfig,
 } from '../channels/telnyxVoice';
 import {
   parseWhatsAppPayload,
@@ -152,23 +153,42 @@ function routingIdDeWhatsapp(json: unknown): string | null {
     }
   }
 
-  // Telnyx v2: número al que se dirigió el mensaje (`to[0].phone_number`),
-  // con fallback al messaging_profile del perfil que lo recibió.
+  // Telnyx v2: dirección del evento. outbound → from (quien envía),
+  // inbound → to[0].phone_number (quien recibe). Fallback a
+  // messaging_profile_id.
   const data = root.data as
     | {
         payload?: {
           to?: Array<{ phone_number?: string }> | { phone_number?: string } | null;
+          from?: { phone_number?: string } | string | null;
+          direction?: 'inbound' | 'outbound';
           messaging_profile_id?: string;
         };
       }
     | undefined;
   const payload = data?.payload;
   if (payload) {
+    const direccion =
+      typeof payload.direction === 'string' ? payload.direction : undefined;
+    const from =
+      payload.from && typeof payload.from === 'object'
+        ? (payload.from as { phone_number?: string }).phone_number
+        : typeof payload.from === 'string'
+          ? payload.from
+          : undefined;
     const to = payload.to;
     let toNumber: string | undefined;
     if (Array.isArray(to)) toNumber = to[0]?.phone_number;
     else if (to && typeof to === 'object') toNumber = (to as { phone_number?: string }).phone_number;
-    if (typeof toNumber === 'string' && toNumber.trim()) return toNumber.trim();
+
+    if (direccion === 'outbound') {
+      if (typeof from === 'string' && from.trim()) return from.trim();
+    } else if (direccion === 'inbound') {
+      if (typeof toNumber === 'string' && toNumber.trim()) return toNumber.trim();
+    } else {
+      // Sin dirección explícita: mantener el enrutado previo por to[0].
+      if (typeof toNumber === 'string' && toNumber.trim()) return toNumber.trim();
+    }
     if (typeof payload.messaging_profile_id === 'string' && payload.messaging_profile_id.trim()) {
       return payload.messaging_profile_id.trim();
     }
@@ -183,12 +203,20 @@ function routingIdDeTelnyxSms(json: unknown): string | null {
   const payload = data?.payload;
   if (!payload) return null;
 
+  // provider_account_id de las filas SMS es messaging_profile_id (lo guarda el
+  // API de settings). Se prefiere porque está presente en ambas direcciones;
+  // el número de teléfono solo se usa como fallback.
+  const id = payload.messaging_profile_id ?? (root as { messaging_profile_id?: string }).messaging_profile_id;
+  if (typeof id === 'string' && id.trim()) return id.trim();
+
   const direccion =
     typeof payload.direction === 'string' ? payload.direction : undefined;
   const from =
     payload.from && typeof payload.from === 'object'
       ? (payload.from as { phone_number?: string }).phone_number
-      : undefined;
+      : typeof payload.from === 'string'
+        ? payload.from
+        : undefined;
   const to = payload.to;
   let toNumber: string | undefined;
   if (Array.isArray(to)) toNumber = to[0]?.phone_number;
@@ -200,8 +228,7 @@ function routingIdDeTelnyxSms(json: unknown): string | null {
   } else if (direccion === 'inbound') {
     if (typeof toNumber === 'string' && toNumber.trim()) return toNumber.trim();
   }
-  const id = payload.messaging_profile_id ?? (root as { messaging_profile_id?: string }).messaging_profile_id;
-  return typeof id === 'string' && id.trim() ? id.trim() : null;
+  return null;
 }
 
 // ── WhatsApp (Telnyx API v2 / Meta Graph) ──────────────────────────────────
@@ -307,16 +334,23 @@ webhooks.post('/telnyx', async (c) => {
         });
         return c.json({ error: 'tenant_desconocido' }, 401);
       }
+
+      // El secreto de verificación se busca con el mismo identificador de
+      // enrutado que resolvió al tenant: connection_id (provider_account_id de
+      // la fila voice) cuando la resolución fue por connection_id, o el número
+      // de teléfono en caso contrario. Usar el teléfono aquí falla porque
+      // provider_account_id de voice es el connection_id, no el número.
+      const providerAccountId = voiceEvent.connectionId ? voiceEvent.connectionId : routingId;
       const secreto = await secretoWebhookDelTenant(
         c.env,
         resuelto.tenantId,
         'voice',
-        routingId
+        providerAccountId
       );
       if (!secreto) {
         logger.warn('Webhook de voz: tenant sin secreto de verificación', {
           tenantId: resuelto.tenantId,
-          routingId,
+          routingId: providerAccountId,
         });
         return c.json({ error: 'webhook_not_configured' }, 503);
       }
@@ -330,7 +364,21 @@ webhooks.post('/telnyx', async (c) => {
         });
         return c.json({ error: 'invalid_signature' }, 401);
       }
-      await processTelnyxVoiceEvent(c.env, voiceEvent);
+
+      // Cargar las credenciales de voz del tenant y pasarlas como override a
+      // cada acción de llamada (startAIAssistant, bridgeCall, hangupCall...).
+      const canalesVoz = await listTenantChannels(c.env, resuelto.tenantId);
+      const filaVoz = canalesVoz.find((c) => c.channel === 'voice' && c.status === 'active');
+      const credsVoz = filaVoz?.credentials?.voice;
+      const voiceOverride: TelnyxCallConfig = {
+        apiKey: credsVoz?.api_key,
+        fromNumber: credsVoz?.from_number,
+        connectionId: credsVoz?.connection_id,
+        assistantId: credsVoz?.assistant_id,
+        escalationNumber: credsVoz?.escalation_number,
+      };
+
+      await processTelnyxVoiceEvent(c.env, voiceEvent, voiceOverride);
     }
     return c.json({ ok: true, type: 'voice' });
   }

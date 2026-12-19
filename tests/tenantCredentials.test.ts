@@ -932,7 +932,8 @@ describe('webhooks: Svix de Resend con vector conocido (item 6)', () => {
     const claveV2 = btoa(String.fromCharCode(...new Uint8Array(32)));
     const signingSecret = 'whsec_' + claveV2;
     const id = 'evt_test_123';
-    const timestamp = String(Date.now());
+    // Svix envía la marca temporal en segundos (no milisegundos).
+    const timestamp = String(Math.floor(Date.now() / 1000));
     const payload = JSON.stringify({ data: { object: { id: 'x' } } });
 
     const enc = new TextEncoder();
@@ -949,8 +950,8 @@ describe('webhooks: Svix de Resend con vector conocido (item 6)', () => {
     expect(await verifySvixSignature(signingSecret, id, timestamp, payload, 'v1,AAAA')).toBe(false);
     // Cabecera sin v1.
     expect(await verifySvixSignature(signingSecret, id, timestamp, payload, 'v2,xxx')).toBe(false);
-    // Timestamp fuera de ±5 minutos.
-    const viejo = String(Date.now() - 6 * 60 * 1000);
+    // Timestamp fuera de ±300 segundos (6 minutos de antigüedad).
+    const viejo = String(Math.floor(Date.now() / 1000) - 6 * 60);
     expect(await verifySvixSignature(signingSecret, id, viejo, payload, signatureHeader)).toBe(false);
   });
 });

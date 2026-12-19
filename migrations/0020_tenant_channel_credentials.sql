@@ -45,11 +45,9 @@ CREATE TABLE IF NOT EXISTS tenant_channels_v2 (
   UNIQUE (tenant_id, channel)
 );
 
--- ── Dedupe de filas existentes por (tenant_id, channel), conserva la más nueva ─
--- Si hay varias filas del mismo tenant+canal (ids distintos, p. ej.
--- chan_canaco_whatsapp y tc_canaco_whatsapp), se conserva la de created_at más
--- reciente para evitar violar UNIQUE(tenant_id, channel).
-CREATE TEMP TABLE IF NOT EXISTS tenant_channels_deduped AS
+-- D1 no soporta CREATE TEMP TABLE (SQLITE_AUTH: not authorized). Se usa una
+-- tabla normal que se elimina justo después del INSERT.
+CREATE TABLE IF NOT EXISTS tenant_channels_dedup AS
 SELECT id, tenant_id, channel, provider_account_id, credentials,
        NULL AS credentials_encrypted, NULL AS credentials_iv,
        1 AS key_version, status, created_at, updated_at
@@ -69,7 +67,9 @@ INSERT INTO tenant_channels_v2 (
 )
 SELECT id, tenant_id, channel, provider_account_id, credentials,
        NULL, NULL, 1, status, created_at, updated_at
-FROM tenant_channels_deduped;
+FROM tenant_channels_dedup;
+
+DROP TABLE IF EXISTS tenant_channels_dedup;
 
 DROP TABLE tenant_channels;
 

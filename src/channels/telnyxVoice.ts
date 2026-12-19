@@ -16,6 +16,8 @@ export interface TelnyxCallConfig {
   apiKey?: string;
   fromNumber?: string;
   connectionId?: string;
+  assistantId?: string;
+  escalationNumber?: string;
 }
 
 /**
@@ -109,15 +111,19 @@ function resolveVoiceConfig(
   apiKey: string;
   fromNumber: string;
   connectionId?: string;
+  assistantId?: string;
+  escalationNumber?: string;
 } | null {
   const apiKey = override?.apiKey;
   const fromNumber = override?.fromNumber;
   const connectionId = override?.connectionId;
+  const assistantId = override?.assistantId;
+  const escalationNumber = override?.escalationNumber;
 
   if (!apiKey || !fromNumber) {
     return null;
   }
-  return { apiKey, fromNumber, connectionId };
+  return { apiKey, fromNumber, connectionId, assistantId, escalationNumber };
 }
 
 /**
@@ -874,9 +880,10 @@ export async function processTelnyxVoiceEvent(
             : undefined;
 
         await startAIAssistant(env, event.callControlId, {
+          assistantId: override?.assistantId,
           clientState: event.clientState,
           ...(greeting ? { greeting } : {}),
-        });
+        }, override);
       }
 
       return { ok: true, actionTaken: 'answered_logged' };
@@ -884,10 +891,16 @@ export async function processTelnyxVoiceEvent(
 
     case 'call.refer':
     case 'call.human_escalation': {
-      const destination = event.to;
+      const destination = override?.escalationNumber;
 
       if (event.callControlId && destination) {
         await bridgeCall(env, event.callControlId, destination, override);
+      } else {
+        logger.warn('Escalación humana sin número de escalación configurado: no se puentea', {
+          callControlId: event.callControlId,
+          escalationNumber: destination,
+          destinoEventTo: event.to,
+        });
       }
 
       await logEvent(ctx, 'telnyx.call_bridged_human', {
@@ -897,10 +910,11 @@ export async function processTelnyxVoiceEvent(
           callControlId: event.callControlId,
           destination,
           reason: 'human_escalation_requested',
+          puenteado: Boolean(event.callControlId && destination),
         },
       });
 
-      return { ok: true, actionTaken: 'call_bridged_to_human' };
+      return { ok: true, actionTaken: destination ? 'call_bridged_to_human' : 'escalation_sin_numero' };
     }
 
     case 'call.conversation.created': {

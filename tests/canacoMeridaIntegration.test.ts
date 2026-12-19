@@ -79,6 +79,7 @@ describe('CANACO SERVYTUR MÉRIDA — Configuración y Servicios Camerales', () 
     apiKey: 'KEY_TELNYX_TEST_MID',
     fromNumber: '+529999253060',
     connectionId: 'conn_mid_voice',
+    escalationNumber: CANACO_MERIDA_OFFICE_PHONE,
   };
 
   describe('1. Identidad Legal y Ventana NOM-184 en D1', () => {

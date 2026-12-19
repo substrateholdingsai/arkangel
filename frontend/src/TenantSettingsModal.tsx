@@ -715,8 +715,8 @@ export function TenantSettingsModal({ open, onClose, onSaved }: TenantSettingsMo
                                     idPlaceholder: 'Ej. 07269100500000001234',
                                   }
                                 : {
-                                    title: 'Telnyx Voice (solo webhook)',
-                                    idLabel: 'Connection ID',
+                                    title: 'Telnyx Voice (Call Control)',
+                                    idLabel: 'Connection ID (enrutado)',
                                     idPlaceholder: 'Ej. conn_voice_123',
                                   };
 
@@ -762,8 +762,12 @@ export function TenantSettingsModal({ open, onClose, onSaved }: TenantSettingsMo
                       );
                     } else if (ch.channel === 'voice') {
                       secretFields.push(
-                        { key: 'webhook_secret', label: 'Webhook Secret Telnyx Voice', placeholder: '...' },
-                        { key: 'connection_id', label: 'Connection ID', placeholder: 'conn_...' }
+                        { key: 'api_key', label: 'API Key Telnyx', placeholder: 'sk_...' },
+                        { key: 'from_number', label: 'Número remitente (E.164)', placeholder: '+525590001122' },
+                        { key: 'connection_id', label: 'Connection ID', placeholder: 'conn_...' },
+                        { key: 'assistant_id', label: 'Asistente de Voz (AI Assistant)', placeholder: 'asst_...' },
+                        { key: 'escalation_number', label: 'Número de escalación humana', placeholder: '+525590001122' },
+                        { key: 'webhook_secret', label: 'Webhook Secret Telnyx Voice', placeholder: 'base64...' }
                       );
                     }
 

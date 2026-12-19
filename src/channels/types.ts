@@ -55,8 +55,12 @@ export interface ChannelOverride {
     webhook_secret?: string;
   };
   voice?: {
-    webhook_secret?: string;
+    api_key?: string;
+    from_number?: string;
     connection_id?: string;
+    assistant_id?: string;
+    escalation_number?: string;
+    webhook_secret?: string;
   };
 }
 
