@@ -14,6 +14,7 @@ import { sendTelnyxSms } from '../src/channels/telnyx';
 import { sendWhatsApp } from '../src/channels/whatsapp';
 import { sendResendEmail } from '../src/channels/resend';
 import { webhooks } from '../src/routes/webhooks';
+import { reEncryptCredentials } from '../scripts/re-encrypt-credentials';
 import type { TenantChannelCredentials } from '../src/tenancy/types';
 import type { Env } from '../src/types/env';
 
@@ -80,7 +81,10 @@ class FakeD1Cred {
     };
     const responder = (args: unknown[]): unknown[] => {
       if (limpio.includes('FROM tenant_channels')) {
-        const [tenantId] = args as [string];
+        const [tenantId] = args as [string | undefined];
+        if (tenantId === undefined) {
+          return filas.filter((f) => f.status === 'active');
+        }
         return filas.filter((f) => f.tenant_id === tenantId && f.status === 'active');
       }
       return [];
@@ -669,5 +673,32 @@ describe('webhooks: verificación con el secreto del tenant (nunca global)', () 
     );
     expect(resInvalida.status).toBe(401);
     expect(await resInvalida.json()).toEqual({ error: 'invalid_signature' });
+  });
+
+  it('scripts: re-encryptCredentials cifra filas en texto plano y las deja listas', async () => {
+    const d1 = new FakeD1Cred([
+      {
+        id: 'tc_texto_plano',
+        tenant_id: 't_alfa',
+        channel: 'sms',
+        provider_account_id: '+525511112222',
+        credentials: JSON.stringify({ sms: { api_key: 'KEY_LEGACY' } }),
+        credentials_encrypted: null,
+        credentials_iv: null,
+        key_version: 1,
+        status: 'active',
+        created_at: '2026-10-01T00:00:00Z',
+      },
+    ]);
+    const env = envCon(d1);
+
+    const resultado = await reEncryptCredentials(env);
+    expect(resultado.procesadas).toBe(1);
+    expect(resultado.cifradas).toBe(1);
+    expect(resultado.omitidas).toBe(0);
+    expect(resultado.errores).toBe(0);
+
+    const canales = await listTenantChannels(env, 't_alfa');
+    expect(canales[0]!.credentials).toEqual({ sms: { api_key: 'KEY_LEGACY' } });
   });
 });

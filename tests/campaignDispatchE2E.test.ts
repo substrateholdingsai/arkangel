@@ -11,9 +11,11 @@ interface MockDbRows {
   comm_templates: any[];
   comm_repep_versions: any[];
   comm_repep_numbers: any[];
+  comm_templates: any[];
   tenants: any[];
   clients: any[];
   cases: any[];
+  tenant_channels: any[];
 }
 
 function createMockCampaignEnv(): { env: Env; dbRows: MockDbRows } {
@@ -94,12 +96,26 @@ function createMockCampaignEnv(): { env: Env; dbRows: MockDbRows } {
         status: 'sending',
       },
     ],
+    tenant_channels: [
+      {
+        id: 'tc_canaco_merida_whatsapp',
+        tenant_id: 'canaco_merida',
+        channel: 'whatsapp',
+        provider_account_id: '+529999253060',
+        credentials: JSON.stringify({
+          whatsapp: { api_key: 'KEY_CANACO_WA', from_number: '+529999253060' },
+        }),
+        status: 'active',
+        created_at: '2026-10-20T00:00:00Z',
+      },
+    ],
   };
 
   const env: Env = {
     DRY_RUN: 'true',
     TELNYX_API_KEY: 'mock_key',
     TELNYX_FROM_NUMBER: '+529999253060',
+    CHANNEL_CREDENTIALS_KEY: 'clave_de_prueba_campaign_dispatch_0123456789abcdef',
     DB: {
       prepare: (sql: string) => {
         let boundArgs: any[] = [];
@@ -154,7 +170,7 @@ function createMockCampaignEnv(): { env: Env; dbRows: MockDbRows } {
           },
           all: async <T>() => {
             if (sql.includes('tenant_channels')) {
-              return { results: [] as T[] };
+              return { results: dbRows.tenant_channels as T[] };
             }
             return { results: [] as T[] };
           },
