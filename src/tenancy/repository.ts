@@ -76,6 +76,7 @@ export interface TenantChannelRow {
   key_version: number;
   status: string;
   created_at: string;
+  updated_at?: string;
 }
 
 function mapTenant(row: TenantRow): Tenant {
@@ -294,8 +295,12 @@ export interface UpsertTenantChannelInput {
 
 /**
  * Guarda la configuración de canales de un despacho mediante upsert
- * (`INSERT ... ON CONFLICT(id) DO UPDATE`): nunca borra y vuelve a insertar.
- * Las credenciales nunca se escriben en texto plano.
+ * (`INSERT ... ON CONFLICT(tenant_id, channel) DO UPDATE`): nunca borra y
+ * vuelve a insertar. Las credenciales nunca se escriben en texto plano.
+ *
+ * Lanza si se piden credenciales (item.credentials es un objeto) pero no hay
+ * `CHANNEL_CREDENTIALS_KEY` configurada: escribir NULL sería pérdida de datos,
+ * por lo que falla cerrado y el PUT devuelve 503.
  */
 export async function saveTenantChannels(
   env: Env,
@@ -306,19 +311,7 @@ export async function saveTenantChannels(
   const version = llavero ? versionActual(llavero) : 1;
   const ahora = new Date().toISOString();
 
-  const existeFila = async (channel: string) =>
-    env.DB.prepare(
-      'SELECT credentials_encrypted, credentials_iv, key_version FROM tenant_channels WHERE tenant_id = ? AND channel = ?'
-    )
-      .bind(tenantId, channel)
-      .first<{
-        credentials_encrypted: string | null;
-        credentials_iv: string | null;
-        key_version: number;
-      }>();
-
   for (const item of items) {
-    const id = `tc_${tenantId}_${item.channel}`;
     const providerAccountId =
       item.providerAccountId && item.providerAccountId.trim()
         ? item.providerAccountId.trim()
@@ -331,7 +324,12 @@ export async function saveTenantChannels(
 
     if (item.credentials === undefined) {
       mantenerExistentes = true;
-    } else if (item.credentials !== null && llavero) {
+    } else if (item.credentials !== null) {
+      if (!llavero) {
+        throw new Error(
+          'CHANNEL_CREDENTIALS_KEY no configurada: no se pueden guardar credenciales de canal'
+        );
+      }
       const texto = JSON.stringify(item.credentials);
       const cifrado = await cifrarCredenciales(texto, llavero, {
         tenantId,
@@ -344,7 +342,15 @@ export async function saveTenantChannels(
     }
 
     if (mantenerExistentes) {
-      const existente = await existeFila(item.channel);
+      const existente = await env.DB.prepare(
+        'SELECT credentials_encrypted, credentials_iv, key_version FROM tenant_channels WHERE tenant_id = ? AND channel = ?'
+      )
+        .bind(tenantId, item.channel)
+        .first<{
+          credentials_encrypted: string | null;
+          credentials_iv: string | null;
+          key_version: number;
+        }>();
       if (existente) {
         credentialsEncrypted = existente.credentials_encrypted;
         credentialsIv = existente.credentials_iv;
@@ -355,7 +361,7 @@ export async function saveTenantChannels(
     await env.DB.prepare(
       `INSERT INTO tenant_channels (id, tenant_id, channel, provider_account_id, credentials, credentials_encrypted, credentials_iv, key_version, status, created_at, updated_at)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-       ON CONFLICT(id) DO UPDATE SET
+       ON CONFLICT(tenant_id, channel) DO UPDATE SET
          channel = excluded.channel,
          provider_account_id = excluded.provider_account_id,
          credentials = excluded.credentials,
@@ -366,7 +372,7 @@ export async function saveTenantChannels(
          updated_at = excluded.updated_at`
     )
       .bind(
-        id,
+        `tc_${tenantId}_${item.channel}`,
         tenantId,
         item.channel,
         providerAccountId,

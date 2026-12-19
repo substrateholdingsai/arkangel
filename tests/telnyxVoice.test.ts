@@ -14,6 +14,7 @@ import {
   processTelnyxVoiceEvent,
 } from '../src/channels/telnyxVoice';
 import type { Env } from '../src/types/env';
+import type { TelnyxCallConfig } from '../src/channels/telnyxVoice';
 
 function mockJsonResponse(data: unknown, status = 200): Response {
   const jsonStr = JSON.stringify(data);
@@ -34,6 +35,12 @@ describe('Telnyx Voice (Call Control v2 & WebRTC)', () => {
     TELNYX_MESSAGING_PROFILE_ID: 'prof_123',
     TELNYX_CONNECTION_ID: 'conn_voice_123',
   } as unknown as Env;
+
+  const voiceOverride: TelnyxCallConfig = {
+    apiKey: 'KEY_TEST_TELNYX_OVERRIDE',
+    fromNumber: '+525500000000',
+    connectionId: 'conn_voice_123',
+  };
 
   beforeEach(() => {
     vi.restoreAllMocks();
@@ -117,7 +124,7 @@ describe('Telnyx Voice (Call Control v2 & WebRTC)', () => {
       const result = await dialCall(fakeEnv, {
         to: '+525599998888',
         customHeaders: { 'X-Case-ID': 'cas_1' },
-      });
+      }, voiceOverride);
 
       expect(fetchSpy).toHaveBeenCalled();
       const calledUrl = fetchSpy.mock.calls[0]![0] as string;
@@ -129,7 +136,7 @@ describe('Telnyx Voice (Call Control v2 & WebRTC)', () => {
     it('hangupCall ejecuta POST /v2/calls/:id/actions/hangup', async () => {
       const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(mockJsonResponse({}));
 
-      const result = await hangupCall(fakeEnv, 'v3:ctrl_abc');
+      const result = await hangupCall(fakeEnv, 'v3:ctrl_abc', voiceOverride);
       expect(fetchSpy).toHaveBeenCalled();
       expect(fetchSpy.mock.calls[0]![0]).toContain('/actions/hangup');
       expect(result.ok).toBe(true);
@@ -138,7 +145,7 @@ describe('Telnyx Voice (Call Control v2 & WebRTC)', () => {
     it('answerCall ejecuta POST /v2/calls/:id/actions/answer', async () => {
       const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(mockJsonResponse({}));
 
-      const result = await answerCall(fakeEnv, 'v3:ctrl_abc', 'state_1');
+      const result = await answerCall(fakeEnv, 'v3:ctrl_abc', 'state_1', voiceOverride);
       expect(fetchSpy).toHaveBeenCalled();
       expect(fetchSpy.mock.calls[0]![0]).toContain('/actions/answer');
       expect(result.ok).toBe(true);
@@ -147,7 +154,7 @@ describe('Telnyx Voice (Call Control v2 & WebRTC)', () => {
     it('startRecording ejecuta POST /v2/calls/:id/actions/record_start', async () => {
       const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(mockJsonResponse({}));
 
-      const result = await startRecording(fakeEnv, 'v3:ctrl_abc');
+      const result = await startRecording(fakeEnv, 'v3:ctrl_abc', voiceOverride);
       expect(fetchSpy).toHaveBeenCalled();
       expect(fetchSpy.mock.calls[0]![0]).toContain('/actions/record_start');
       expect(result.ok).toBe(true);
@@ -156,7 +163,7 @@ describe('Telnyx Voice (Call Control v2 & WebRTC)', () => {
     it('transferCall ejecuta POST /v2/calls/:id/actions/transfer (Call Bridging AI -> Humano)', async () => {
       const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(mockJsonResponse({}));
 
-      const result = await transferCall(fakeEnv, 'v3:ctrl_abc', '+525544443333');
+      const result = await transferCall(fakeEnv, 'v3:ctrl_abc', '+525544443333', voiceOverride);
       expect(fetchSpy).toHaveBeenCalled();
       expect(fetchSpy.mock.calls[0]![0]).toContain('/actions/transfer');
       expect(result.ok).toBe(true);
@@ -167,7 +174,7 @@ describe('Telnyx Voice (Call Control v2 & WebRTC)', () => {
 
       const result = await speakCall(fakeEnv, 'v3:ctrl_abc', {
         payload: 'Buenas tardes, le contactamos de Despacho Autorizado.',
-      });
+      }, voiceOverride);
       expect(fetchSpy).toHaveBeenCalled();
       expect(fetchSpy.mock.calls[0]![0]).toContain('/actions/speak');
       expect(result.ok).toBe(true);
@@ -183,7 +190,7 @@ describe('Telnyx Voice (Call Control v2 & WebRTC)', () => {
         })
       );
 
-      const result = await generateWebRTCCredentials(fakeEnv, 'op_ana123');
+      const result = await generateWebRTCCredentials(fakeEnv, 'op_ana123', voiceOverride);
       expect(fetchSpy).toHaveBeenCalled();
       expect(fetchSpy.mock.calls[0]![0]).toBe('https://api.telnyx.com/v2/telephony_credentials');
       expect(result.ok).toBe(true);
@@ -197,7 +204,7 @@ describe('Telnyx Voice (Call Control v2 & WebRTC)', () => {
       const result = await startAIAssistant(fakeEnv, 'v3:ctrl_abc', {
         assistantId: 'asst_voice_legal_1',
         greeting: 'Buenos días, le llamamos del despacho.',
-      });
+      }, voiceOverride);
       expect(fetchSpy).toHaveBeenCalled();
       expect(fetchSpy.mock.calls[0]![0]).toContain('/actions/ai_assistant_start');
       expect(result.ok).toBe(true);
@@ -213,7 +220,7 @@ describe('Telnyx Voice (Call Control v2 & WebRTC)', () => {
       const result = await createOrUpdateTelnyxAssistant(fakeEnv, {
         razonSocial: 'Despacho Alfa',
         condusef: 'REDECO-123',
-      });
+      }, voiceOverride);
       expect(fetchSpy).toHaveBeenCalled();
       expect(fetchSpy.mock.calls[0]![0]).toBe('https://api.telnyx.com/v2/ai/assistants');
       expect(result.ok).toBe(true);
@@ -263,7 +270,7 @@ describe('Telnyx Voice (Call Control v2 & WebRTC)', () => {
         raw: {},
       };
 
-      const res = await processTelnyxVoiceEvent(testEnv, event);
+      const res = await processTelnyxVoiceEvent(testEnv, event, voiceOverride);
       expect(res.ok).toBe(true);
       expect(res.actionTaken).toBe('machine_hangup');
       expect(hangupSpy).toHaveBeenCalled();

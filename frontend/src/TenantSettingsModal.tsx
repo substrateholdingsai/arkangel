@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import {
   Activity,
   AlertCircle,
@@ -29,6 +29,14 @@ import {
   type TenantWebhooks,
   type TestChannelResult,
 } from './api';
+
+type ChannelSetting =
+  | 'whatsapp'
+  | 'sms'
+  | 'email'
+  | 'cobre'
+  | 'conekta'
+  | 'voice';
 
 interface TenantSettingsModalProps {
   open: boolean;
@@ -67,25 +75,55 @@ export function TenantSettingsModal({ open, onClose, onSaved }: TenantSettingsMo
       channel: 'whatsapp',
       status: 'active',
       provider_account_id: '',
-      template_name: '',
-      from_number: '',
-      from_address: '',
+      credentials: undefined,
+      has_api_key: false,
+      has_webhook_secret: false,
+      credEdits: {},
     },
     {
       channel: 'sms',
       status: 'active',
       provider_account_id: '',
-      template_name: '',
-      from_number: '',
-      from_address: '',
+      credentials: undefined,
+      has_api_key: false,
+      has_webhook_secret: false,
+      credEdits: {},
     },
     {
       channel: 'email',
       status: 'active',
       provider_account_id: '',
-      template_name: '',
-      from_number: '',
-      from_address: '',
+      credentials: undefined,
+      has_api_key: false,
+      has_webhook_secret: false,
+      credEdits: {},
+    },
+    {
+      channel: 'cobre',
+      status: 'inactive',
+      provider_account_id: '',
+      credentials: undefined,
+      has_api_key: false,
+      has_webhook_secret: false,
+      credEdits: {},
+    },
+    {
+      channel: 'conekta',
+      status: 'inactive',
+      provider_account_id: '',
+      credentials: undefined,
+      has_api_key: false,
+      has_webhook_secret: false,
+      credEdits: {},
+    },
+    {
+      channel: 'voice',
+      status: 'inactive',
+      provider_account_id: '',
+      credentials: undefined,
+      has_api_key: false,
+      has_webhook_secret: false,
+      credEdits: {},
     },
   ]);
   const [members, setMembers] = useState<TenantMember[]>([]);
@@ -97,6 +135,7 @@ export function TenantSettingsModal({ open, onClose, onSaved }: TenantSettingsMo
   const [inviting, setInviting] = useState(false);
   const [lastInviteUrl, setLastInviteUrl] = useState<string | null>(null);
   const [syncingAssistant, setSyncingAssistant] = useState(false);
+  const revealRef = useRef<Map<string, boolean>>(new Map());
   const [syncAssistantResult, setSyncAssistantResult] = useState<{
     ok: boolean;
     assistantId?: string;
@@ -155,9 +194,35 @@ export function TenantSettingsModal({ open, onClose, onSaved }: TenantSettingsMo
     setError(null);
     setNotice(null);
     try {
+      // Construir credenciales anidadas por canal a partir de credEdits:
+      // - valor no vacío: se sobrescribe
+      // - cleared: true: se envía null (borrar campo)
+      // - vacío y no cleared: se omite (mantener el valor almacenado)
+      const canalesParaEnviar = channels.map((ch) => {
+        const base = (ch.credentials?.[ch.channel] as Record<string, unknown>) ?? {};
+        const edits = ch.credEdits ?? {};
+        const creds: Record<string, unknown> = {};
+        for (const [key, baseVal] of Object.entries(base)) {
+          const edit = edits[key];
+          if (edit?.cleared) continue; // borrar campo
+          if (edit && edit.value !== '') creds[key] = edit.value;
+          else if (!edit) creds[key] = baseVal; // mantener valor almacenado
+        }
+        for (const [key, edit] of Object.entries(edits)) {
+          if (!edit.cleared && edit.value !== '' && !(key in base)) {
+            creds[key] = edit.value; // campo nuevo
+          }
+        }
+        return {
+          channel: ch.channel,
+          status: ch.status,
+          provider_account_id: ch.provider_account_id,
+          credentials: ch.channel ? { [ch.channel]: creds } : undefined,
+        };
+      });
       const [res, chRes] = await Promise.all([
         api.updateTenantSettings(form),
-        api.updateTenantChannels(channels),
+        api.updateTenantChannels(canalesParaEnviar as TenantChannelConfig[]),
       ]);
       setForm(res.settings);
       setChannels(chRes.channels);
@@ -173,11 +238,47 @@ export function TenantSettingsModal({ open, onClose, onSaved }: TenantSettingsMo
   };
 
   const updateChannelField = (
-    channelName: 'whatsapp' | 'sms' | 'email',
+    channelName: ChannelSetting,
     patch: Partial<TenantChannelConfig>
   ) => {
     setChannels((prev) =>
       prev.map((ch) => (ch.channel === channelName ? { ...ch, ...patch } : ch))
+    );
+  };
+
+  const updateChannelCredential = (
+    channelName: ChannelSetting,
+    fieldKey: string,
+    value: string
+  ) => {
+    setChannels((prev) =>
+      prev.map((ch) => {
+        if (ch.channel !== channelName) return ch;
+        const creds = { ...(ch.credentials ?? {}) };
+        const canal = { ...(creds[channelName] as Record<string, unknown> | undefined) ?? {} };
+        if (value === '') delete canal[fieldKey];
+        else canal[fieldKey] = value;
+        creds[channelName] = canal;
+        const edits = { ...(ch.credEdits ?? {}) };
+        delete edits[fieldKey]; // ya no está "borrado", tiene valor
+        return { ...ch, credentials: creds, credEdits: edits };
+      })
+    );
+  };
+
+  const toggleClearCredential = (
+    channelName: ChannelSetting,
+    fieldKey: string,
+    cleared: boolean
+  ) => {
+    setChannels((prev) =>
+      prev.map((ch) => {
+        if (ch.channel !== channelName) return ch;
+        const edits = { ...(ch.credEdits ?? {}) };
+        if (cleared) edits[fieldKey] = { value: '', cleared: true };
+        else delete edits[fieldKey];
+        return { ...ch, credEdits: edits };
+      })
     );
   };
 
@@ -187,9 +288,7 @@ export function TenantSettingsModal({ open, onClose, onSaved }: TenantSettingsMo
       const res = await api.testChannel({
         channel: ch.channel,
         provider_account_id: ch.provider_account_id,
-        template_name: ch.template_name,
-        from_number: ch.from_number,
-        from_address: ch.from_address,
+        credentials: ch.credentials,
       });
       setTestResults((prev) => ({ ...prev, [ch.channel]: res }));
     } catch (err) {
@@ -570,38 +669,103 @@ export function TenantSettingsModal({ open, onClose, onSaved }: TenantSettingsMo
                 <div className="space-y-3">
                   {channels.map((ch) => {
                     const isActive = ch.status === 'active';
-                    const meta =
+                    const creds: Record<string, unknown> =
+                      (ch.credentials && typeof ch.credentials === 'object'
+                        ? (ch.credentials as Record<string, unknown>)
+                        : {}) ?? {};
+                    const canalCreds =
+                      (creds[ch.channel] &&
+                        typeof creds[ch.channel] === 'object'
+                        ? (creds[ch.channel] as Record<string, unknown>)
+                        : {}) ?? {};
+
+                    const meta: {
+                      title: string;
+                      idLabel: string;
+                      idPlaceholder: string;
+                    } =
                       ch.channel === 'whatsapp'
                         ? {
                             title: 'WhatsApp Business (Telnyx API v2)',
                             idLabel: 'Número Remitente WhatsApp (E.164)',
                             idPlaceholder: 'Ej. +525512345678',
-                            extraLabel: 'Plantilla aprobada (template_name)',
-                            extraKey: 'template_name' as const,
-                            extraValue: ch.template_name,
-                            extraPlaceholder: 'Ej. recordatorio_pago_mx',
                           }
                         : ch.channel === 'sms'
                           ? {
                               title: 'SMS Transaccional (Telnyx)',
                               idLabel: 'Messaging Profile ID (Telnyx)',
                               idPlaceholder: 'Ej. 40017f8e-99a1-4b2c-8001',
-                              extraLabel: 'Número remitente (from_number)',
-                              extraKey: 'from_number' as const,
-                              extraValue: ch.from_number,
-                              extraPlaceholder: 'Ej. +525590001122',
                             }
-                          : {
-                              title: 'Correo Electrónico (Resend)',
-                              idLabel: 'Dominio receptor verificado',
-                              idPlaceholder: 'Ej. cobranza.despacho.mx',
-                              extraLabel: 'Correo remitente (from_address)',
-                              extraKey: 'from_address' as const,
-                              extraValue: ch.from_address,
-                              extraPlaceholder: 'Ej. Cobranza <avisos@despacho.mx>',
-                            };
+                          : ch.channel === 'email'
+                            ? {
+                                title: 'Correo Electrónico (Resend)',
+                                idLabel: 'Dominio receptor verificado',
+                                idPlaceholder: 'Ej. cobranza.despacho.mx',
+                              }
+                            : ch.channel === 'cobre'
+                              ? {
+                                  title: 'Cobre (SPEI Cash-In)',
+                                  idLabel: 'CLABE virtual / cuenta',
+                                  idPlaceholder: 'Ej. 07269100500000001234',
+                                }
+                              : ch.channel === 'conekta'
+                                ? {
+                                    title: 'Conekta (SPEI / OXXO Pay)',
+                                    idLabel: 'CLABE virtual / cuenta',
+                                    idPlaceholder: 'Ej. 07269100500000001234',
+                                  }
+                                : {
+                                    title: 'Telnyx Voice (solo webhook)',
+                                    idLabel: 'Connection ID',
+                                    idPlaceholder: 'Ej. conn_voice_123',
+                                  };
 
                     const testResult = testResults[ch.channel];
+
+                    // Campos de credenciales por canal (clave -> { label, placeholder })
+                    const secretFields: Array<{
+                      key: string;
+                      label: string;
+                      placeholder: string;
+                    }> = [];
+                    if (ch.channel === 'whatsapp') {
+                      secretFields.push(
+                        { key: 'api_key', label: 'API Key Telnyx', placeholder: 'sk_...' },
+                        { key: 'token', label: 'Token Meta (EAA...)', placeholder: 'EAA...' },
+                        { key: 'phone_number_id', label: 'Phone Number ID (Meta)', placeholder: '101...' },
+                        { key: 'template_name', label: 'Plantilla aprobada', placeholder: 'recordatorio_pago_mx' },
+                        { key: 'template_lang', label: 'Idioma plantilla', placeholder: 'es_MX' },
+                        { key: 'webhook_secret', label: 'Webhook Secret (Meta App Secret)', placeholder: 'sk_live_...' }
+                      );
+                    } else if (ch.channel === 'sms') {
+                      secretFields.push(
+                        { key: 'api_key', label: 'API Key Telnyx', placeholder: 'sk_...' },
+                        { key: 'messaging_profile_id', label: 'Messaging Profile ID', placeholder: 'mp_...' },
+                        { key: 'from_number', label: 'Número remitente (E.164)', placeholder: '+525590001122' },
+                        { key: 'webhook_secret', label: 'Webhook Secret (Ed25519)', placeholder: 'base64...' }
+                      );
+                    } else if (ch.channel === 'email') {
+                      secretFields.push(
+                        { key: 'api_key', label: 'API Key Resend', placeholder: 're_...' },
+                        { key: 'from_email', label: 'Correo remitente', placeholder: 'avisos@despacho.mx' },
+                        { key: 'webhook_secret', label: 'Webhook Secret (Svix)', placeholder: 'whsec_...' }
+                      );
+                    } else if (ch.channel === 'cobre') {
+                      secretFields.push(
+                        { key: 'api_key', label: 'API Key Cobre', placeholder: 'sk_...' },
+                        { key: 'webhook_secret', label: 'Webhook Secret Cobre', placeholder: '...' }
+                      );
+                    } else if (ch.channel === 'conekta') {
+                      secretFields.push(
+                        { key: 'api_key', label: 'API Key Conekta', placeholder: 'sk_test_...' },
+                        { key: 'webhook_secret', label: 'Webhook Secret Conekta', placeholder: '...' }
+                      );
+                    } else if (ch.channel === 'voice') {
+                      secretFields.push(
+                        { key: 'webhook_secret', label: 'Webhook Secret Telnyx Voice', placeholder: '...' },
+                        { key: 'connection_id', label: 'Connection ID', placeholder: 'conn_...' }
+                      );
+                    }
 
                     return (
                       <div
@@ -678,23 +842,89 @@ export function TenantSettingsModal({ open, onClose, onSaved }: TenantSettingsMo
                               className="w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-mono text-slate-900 disabled:bg-slate-100"
                             />
                           </div>
-                          <div>
-                            <label className="block text-[11px] font-medium text-slate-600 mb-1">
-                              {meta.extraLabel}
-                            </label>
-                            <input
-                              type="text"
-                              disabled={!isActive}
-                              value={meta.extraValue}
-                              onChange={(e) =>
-                                updateChannelField(ch.channel, {
-                                  [meta.extraKey]: e.target.value,
-                                })
-                              }
-                              placeholder={meta.extraPlaceholder}
-                              className="w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-mono text-slate-900 disabled:bg-slate-100"
-                            />
-                          </div>
+                          {secretFields.length > 0 ? (
+                            <div className="space-y-2">
+                              {secretFields.map((field) => {
+                                const esSecreto =
+                                  field.key === 'api_key' ||
+                                  field.key === 'token' ||
+                                  field.key === 'webhook_secret';
+                                const claveRef = `${ch.channel}|${field.key}`;
+                                const mostrar = revealRef.current.get(claveRef) ?? false;
+                                const baseVal: string =
+                                  typeof canalCreds[field.key] === 'string'
+                                    ? (canalCreds[field.key] as string)
+                                    : '';
+                                const edit = (ch.credEdits ?? {})[field.key];
+                                const valor: string = edit ? edit.value : baseVal;
+                                const limpiar = Boolean(edit?.cleared);
+                                const configurado =
+                                  Boolean(baseVal) ||
+                                  (field.key === 'api_key' ? ch.has_api_key : ch.has_webhook_secret);
+
+                                return (
+                                  <div
+                                    key={field.key}
+                                    className="flex flex-col gap-1"
+                                  >
+                                    <label className="flex items-center justify-between gap-2 text-[11px] font-medium text-slate-600">
+                                      <span>{field.label}</span>
+                                      {configurado ? (
+                                        <span className="rounded bg-emerald-100 px-1.5 py-0.5 text-[9px] font-mono text-emerald-800 border border-emerald-200">
+                                          configurado
+                                        </span>
+                                      ) : null}
+                                    </label>
+                                    <div className="relative flex items-center gap-2">
+                                      <input
+                                        type={mostrar ? 'text' : 'password'}
+                                        disabled={!isActive}
+                                        value={valor}
+                                        onChange={(e) => {
+                                          updateChannelCredential(ch.channel, field.key, e.target.value);
+                                        }}
+                                        placeholder={limpiar ? 'se borrará' : field.placeholder}
+                                        className={`w-full rounded-md border border-slate-300 px-2.5 py-1.5 text-xs font-mono text-slate-900 disabled:bg-slate-100 ${
+                                          limpiar ? 'opacity-50' : ''
+                                        }`}
+                                      />
+                                      {esSecreto && (
+                                        <button
+                                          type="button"
+                                          disabled={!isActive}
+                                          onClick={() => {
+                                            revealRef.current.set(claveRef, !mostrar);
+                                          }}
+                                          className="rounded-md border border-slate-300 bg-white px-2 py-1.5 text-[10px] text-slate-600 disabled:bg-slate-100 disabled:opacity-50"
+                                          title={mostrar ? 'Ocultar' : 'Mostrar'}
+                                        >
+                                          {mostrar ? '🙈' : '👁'}
+                                        </button>
+                                      )}
+                                      {esSecreto && configurado && (
+                                        <button
+                                          type="button"
+                                          disabled={!isActive}
+                                          onClick={() => toggleClearCredential(ch.channel, field.key, !limpiar)}
+                                          className="rounded-md border border-slate-300 bg-white px-2 py-1.5 text-[10px] text-red-600 disabled:bg-slate-100 disabled:opacity-50"
+                                          title={limpiar ? 'Conservar' : 'Borrar secreto'}
+                                        >
+                                          {limpiar ? '↩️' : '🗑'}
+                                        </button>
+                                      )}
+                                    </div>
+                                    <p className="text-[10px] text-slate-400">
+                                      {limpiar
+                                        ? 'Se enviará nulo para borrar este campo al guardar.'
+                                        : valor.length > 0
+                                          ? 'Se sobrescribirá al guardar.'
+                                          : 'En blanco = mantener el valor actual.'}
+                                    </p>
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          ) : null}
                         </div>
 
                         {testResult ? (

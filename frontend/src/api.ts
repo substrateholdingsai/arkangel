@@ -372,7 +372,7 @@ export interface TenantMember {
 
 export interface TestChannelResult {
   ok: boolean;
-  channel: 'whatsapp' | 'sms' | 'email';
+  channel: string;
   latency_ms: number;
   provider: string;
   status: 'connected' | 'error';
@@ -381,12 +381,15 @@ export interface TestChannelResult {
 }
 
 export interface TenantChannelConfig {
-  channel: 'whatsapp' | 'sms' | 'email';
+  channel: 'whatsapp' | 'sms' | 'email' | 'cobre' | 'conekta' | 'voice';
   status: 'active' | 'inactive';
   provider_account_id: string;
-  template_name: string;
-  from_number: string;
-  from_address: string;
+  credentials?: Record<string, unknown>;
+  /** Solo banderas: nunca los valores de las credenciales. */
+  has_api_key: boolean;
+  has_webhook_secret: boolean;
+  /** UI-only: ediciones pendientes de credenciales por campo. */
+  credEdits?: Record<string, { value: string; cleared: boolean }>;
 }
 
 export interface AccountingMapRule {
@@ -804,25 +807,26 @@ export const api = {
     request<{
       ok: boolean;
       channels: TenantChannelConfig[];
-      enabled_channels: Array<'whatsapp' | 'sms' | 'email'>;
+      enabled_channels: Array<'whatsapp' | 'sms' | 'email' | 'cobre' | 'conekta' | 'voice'>;
     }>('/api/v1/tenant/channels'),
 
   updateTenantChannels: (channels: TenantChannelConfig[]) =>
     request<{
       ok: boolean;
       channels: TenantChannelConfig[];
-      enabled_channels: Array<'whatsapp' | 'sms' | 'email'>;
+      enabled_channels: Array<'whatsapp' | 'sms' | 'email' | 'cobre' | 'conekta' | 'voice'>;
     }>('/api/v1/tenant/channels', {
       method: 'PUT',
       body: JSON.stringify({ channels }),
     }),
 
   testChannel: (params: {
-    channel: 'whatsapp' | 'sms' | 'email';
+    channel: 'whatsapp' | 'sms' | 'email' | 'cobre' | 'conekta' | 'voice';
     provider_account_id?: string;
     template_name?: string;
     from_number?: string;
     from_address?: string;
+    credentials?: Record<string, unknown>;
   }) =>
     request<TestChannelResult>('/api/v1/tenant/channels/test', {
       method: 'POST',

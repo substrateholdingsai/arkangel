@@ -1,5 +1,4 @@
 // Resend API (email) — https://resend.com/docs/api-reference
-import { bytesToHex, timingSafeEqual } from '../lib/crypto';
 import { fetchJson } from '../lib/http';
 import { logger } from '../lib/logger';
 import type { Env } from '../types/env';
@@ -16,8 +15,14 @@ import {
 const enc = new TextEncoder();
 
 /**
- * Verifica la firma Svix de un webhook (`Svix-Signature: v1=<hex>`).
- * Svix firma `id.timestamp.payload` con HMAC-SHA256 sobre el signing secret.
+ * Verifica la firma Svix de un webhook de Resend.
+ *
+ * Svix envía `Svix-Signature: v1,<base64sig> [v1,<base64sig> …]` (lista
+ * separada por espacios). El signing secret es `whsec_<base64>`: se quita el
+ * prefijo `whsec_` y el resto se decodifica de base64 a bytes para usarlo como
+ * clave HMAC-SHA256. La firma es base64 (no hex) sobre
+ * `${svix-id}.${svix-timestamp}.${rawBody}`. Se rechazan timestamps con más de
+ * 5 minutos de diferencia respecto al reloj actual.
  */
 export async function verifySvixSignature(
   signingSecret: string,
@@ -27,28 +32,74 @@ export async function verifySvixSignature(
   signatureHeader: string | null | undefined
 ): Promise<boolean> {
   if (!signingSecret || !id || !timestamp || !signatureHeader) return false;
-  const trimmed = signatureHeader.trim();
-  const m = /^v1=([0-9a-f]{64})$/i.exec(trimmed);
-  if (!m || !m[1]) return false;
-  const providedHex = m[1].toLowerCase();
+
+  // El secreto de Svix tiene la forma whsec_<base64>.
+  const secretoB64 =
+    signingSecret.startsWith('whsec_') ? signingSecret.slice('whsec_'.length) : signingSecret;
+  let claveBytes: Uint8Array;
+  try {
+    claveBytes = base64AAbytes(secretoB64);
+  } catch {
+    return false;
+  }
+
+  // Marca temporal: rechazar si está fuera de ±5 minutos.
+  const tsMs = Number.parseInt(timestamp, 10);
+  if (!Number.isFinite(tsMs)) return false;
+  const ahora = Date.now();
+  const cincoMinutos = 5 * 60 * 1000;
+  if (Math.abs(ahora - tsMs) > cincoMinutos) return false;
+
+  const contenidoFirmado = `${id}.${timestamp}.${payload}`;
+
   try {
     const key = await crypto.subtle.importKey(
       'raw',
-      enc.encode(signingSecret),
+      claveBytes,
       { name: 'HMAC', hash: 'SHA-256' },
       false,
       ['sign']
     );
-    const sigBuf = await crypto.subtle.sign(
-      'HMAC',
-      key,
-      enc.encode(`${id}.${timestamp}.${payload}`)
-    );
-    const expectedHex = bytesToHex(new Uint8Array(sigBuf));
-    return timingSafeEqual(expectedHex, providedHex);
+    const sigBuf = await crypto.subtle.sign('HMAC', key, enc.encode(contenidoFirmado));
+    const expectedB64 = arrayABase64(new Uint8Array(sigBuf));
+
+    // Svix-Signature: v1,<base64> [v1,<base64> …] (separado por espacios).
+    const firmas = signatureHeader.trim().split(/\s+/);
+    for (const firma of firmas) {
+      const m = /^v1,(.+)$/i.exec(firma.trim());
+      if (!m || !m[1]) continue;
+      const provB64 = m[1].trim();
+      if (timingSafeEqual(expectedB64, provB64)) return true;
+    }
+    return false;
   } catch {
     return false;
   }
+}
+
+function base64AAbytes(base64: string): Uint8Array {
+  const binario = atob(base64);
+  const bytes = new Uint8Array(binario.length);
+  for (let i = 0; i < binario.length; i++) bytes[i] = binario.charCodeAt(i);
+  return bytes;
+}
+
+function arrayABase64(bytes: Uint8Array): string {
+  let binario = '';
+  for (const b of bytes) binario += String.fromCharCode(b);
+  return btoa(binario);
+}
+
+/**
+ * Comparación en tiempo constante de dos strings (evita timing attacks).
+ */
+export function timingSafeEqual(a: string, b: string): boolean {
+  if (a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) {
+    diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  }
+  return diff === 0;
 }
 
 interface ResendInbound {

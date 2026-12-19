@@ -12,6 +12,9 @@
 --     y pagos/contabilidad (`voice`, `cobre`, `conekta`, `alegra`) a nivel de
 --     esquema: aún no hay adaptadores de envío para ellos, pero el enrutado de
 --     webhooks y el almacenamiento de sus credenciales ya están soportados.
+--   · Se añade `UNIQUE(tenant_id, channel)` para evitar filas duplicadas del
+--     mismo tenant+canal (idéntico al upsert de saveTenantChannels) y se
+--     dedupe en la migración conservando la fila más reciente por created_at.
 --   · SQLite no soporta ALTER TABLE ... ALTER CHECK: se reconstruye la tabla.
 --
 -- Reglas:
@@ -38,18 +41,35 @@ CREATE TABLE IF NOT EXISTS tenant_channels_v2 (
                       CHECK (status IN ('active', 'inactive')),
   created_at          TEXT NOT NULL DEFAULT (datetime('now')),
   updated_at          TEXT NOT NULL DEFAULT (datetime('now')),
-  FOREIGN KEY (tenant_id) REFERENCES tenants(id) ON DELETE CASCADE
+  FOREIGN KEY (tenant_id) REFERENCES tenants(id) ON DELETE CASCADE,
+  UNIQUE (tenant_id, channel)
 );
 
--- ── Backfill de filas existentes (texto plano hasta que ejecute el re-cifrado) ─
+-- ── Dedupe de filas existentes por (tenant_id, channel), conserva la más nueva ─
+-- Si hay varias filas del mismo tenant+canal (ids distintos, p. ej.
+-- chan_canaco_whatsapp y tc_canaco_whatsapp), se conserva la de created_at más
+-- reciente para evitar violar UNIQUE(tenant_id, channel).
+CREATE TEMP TABLE IF NOT EXISTS tenant_channels_deduped AS
+SELECT id, tenant_id, channel, provider_account_id, credentials,
+       NULL AS credentials_encrypted, NULL AS credentials_iv,
+       1 AS key_version, status, created_at, updated_at
+FROM tenant_channels
+WHERE rowid IN (
+  SELECT rowid FROM (
+    SELECT rowid,
+           ROW_NUMBER() OVER (PARTITION BY tenant_id, channel ORDER BY created_at DESC, id DESC) AS rn
+    FROM tenant_channels
+  )
+  WHERE rn = 1
+);
+
 INSERT INTO tenant_channels_v2 (
   id, tenant_id, channel, provider_account_id, credentials,
   credentials_encrypted, credentials_iv, key_version, status, created_at, updated_at
 )
-SELECT
-  id, tenant_id, channel, provider_account_id, credentials,
-  NULL, NULL, 1, status, created_at, updated_at
-FROM tenant_channels;
+SELECT id, tenant_id, channel, provider_account_id, credentials,
+       NULL, NULL, 1, status, created_at, updated_at
+FROM tenant_channels_deduped;
 
 DROP TABLE tenant_channels;
 

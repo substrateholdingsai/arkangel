@@ -31,14 +31,11 @@ export async function testChannelConnectivity(
 
   if (channel === 'whatsapp') {
     const wa = input.credentials?.whatsapp;
-    const apiKey = wa?.api_key ?? wa?.token ?? env.TELNYX_API_KEY ?? env.WHATSAPP_TOKEN;
+    const apiKey = wa?.api_key ?? wa?.token;
     const fromNumber =
       input.provider_account_id?.trim() ||
       input.from_number?.trim() ||
-      wa?.from_number ||
-      env.TELNYX_WHATSAPP_FROM ||
-      env.TELNYX_FROM_NUMBER ||
-      env.WHATSAPP_PHONE_NUMBER_ID;
+      wa?.from_number;
 
     if (!apiKey) {
       return {
@@ -47,7 +44,7 @@ export async function testChannelConnectivity(
         latency_ms: 0,
         provider: 'telnyx',
         status: 'error',
-        error: 'Falta TELNYX_API_KEY en la configuración de entorno del Worker.',
+        error: 'Falta api_key de WhatsApp en las credenciales del tenant (tenant_channels).',
       };
     }
 
@@ -143,11 +140,9 @@ export async function testChannelConnectivity(
 
   if (channel === 'sms') {
     const sms = input.credentials?.sms;
-    const apiKey = sms?.api_key ?? env.TELNYX_API_KEY;
+    const apiKey = sms?.api_key;
     const messagingProfileId =
-      input.provider_account_id?.trim() ||
-      sms?.messaging_profile_id ||
-      env.TELNYX_MESSAGING_PROFILE_ID;
+      input.provider_account_id?.trim() || sms?.messaging_profile_id;
 
     if (!apiKey) {
       return {
@@ -156,7 +151,7 @@ export async function testChannelConnectivity(
         latency_ms: 0,
         provider: 'telnyx',
         status: 'error',
-        error: 'Falta TELNYX_API_KEY en la configuración del Worker.',
+        error: 'Falta api_key de SMS en las credenciales del tenant (tenant_channels).',
       };
     }
 
@@ -242,12 +237,11 @@ export async function testChannelConnectivity(
 
   // email
   const email = input.credentials?.email;
-  const apiKey = email?.api_key ?? env.RESEND_API_KEY?.trim();
+  const apiKey = email?.api_key;
   const fromEmail =
     input.from_address?.trim() ||
     input.provider_account_id?.trim() ||
-    email?.from_email ||
-    env.RESEND_FROM_EMAIL;
+    email?.from_email;
 
   if (!apiKey) {
     return {
@@ -256,7 +250,7 @@ export async function testChannelConnectivity(
       latency_ms: 0,
       provider: 'resend',
       status: 'error',
-      error: 'Falta RESEND_API_KEY en la configuración del Worker.',
+      error: 'Falta api_key de email en las credenciales del tenant (tenant_channels).',
     };
   }
 

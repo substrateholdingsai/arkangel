@@ -181,12 +181,18 @@ describe('Motor de Conciliación Canónico y Cobre SPEI', () => {
       })
     );
 
-    const token1 = await authenticateCobre(fakeEnv, 't_arkangel');
+    const token1 = await authenticateCobre(fakeEnv, 't_arkangel', {
+      userId: 'user_cobre_test',
+      secret: 'secret_cobre_test',
+    });
     expect(token1).toBe('jwt_cobre_live_token');
     expect(fetchSpy).toHaveBeenCalledTimes(1);
 
     // Segunda llamada lee de KV sin golpear la red
-    const token2 = await authenticateCobre(fakeEnv, 't_arkangel');
+    const token2 = await authenticateCobre(fakeEnv, 't_arkangel', {
+      userId: 'user_cobre_test',
+      secret: 'secret_cobre_test',
+    });
     expect(token2).toBe('jwt_cobre_live_token');
     expect(fetchSpy).toHaveBeenCalledTimes(1);
 

@@ -2,6 +2,7 @@ import { describe, expect, it, vi, beforeEach } from 'vitest';
 import { validateRecordingPolicy, startRecordingGoverned } from '../src/channels/telnyxVoice';
 import type { Env } from '../src/types/env';
 import type { RecordingPolicy } from '../src/channels/telnyxVoice';
+import type { TelnyxCallConfig } from '../src/channels/telnyxVoice';
 
 function mockJsonResponse(data: unknown, status = 200): Response {
   const jsonStr = JSON.stringify(data);
@@ -21,6 +22,12 @@ const fakeEnv: Env = {
   TELNYX_MESSAGING_PROFILE_ID: 'prof_123',
   TELNYX_CONNECTION_ID: 'conn_voice_123',
 } as unknown as Env;
+
+const voiceOverride: TelnyxCallConfig = {
+  apiKey: 'KEY_TEST_TELNYX_123',
+  fromNumber: '+525500000000',
+  connectionId: 'conn_voice_123',
+};
 
 const validPolicy: RecordingPolicy = {
   enabled: true,
@@ -103,7 +110,7 @@ describe('Gobernanza LFPDPPP de grabación de audio', () => {
     it('llama a Telnyx si la política es válida', async () => {
       const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(mockJsonResponse({}));
 
-      const result = await startRecordingGoverned(fakeEnv, 'v3:ctrl_abc', validPolicy);
+      const result = await startRecordingGoverned(fakeEnv, 'v3:ctrl_abc', validPolicy, voiceOverride);
 
       expect(fetchSpy).toHaveBeenCalled();
       expect(fetchSpy.mock.calls[0]![0]).toContain('/actions/record_start');

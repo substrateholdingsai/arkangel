@@ -179,8 +179,28 @@ function routingIdDeWhatsapp(json: unknown): string | null {
 function routingIdDeTelnyxSms(json: unknown): string | null {
   if (!json || typeof json !== 'object') return null;
   const root = json as Record<string, unknown>;
-  const data = root.data as { payload?: { messaging_profile_id?: string } } | undefined;
-  const id = data?.payload?.messaging_profile_id ?? (root as { messaging_profile_id?: string }).messaging_profile_id;
+  const data = root.data as { payload?: Record<string, unknown> } | undefined;
+  const payload = data?.payload;
+  if (!payload) return null;
+
+  const direccion =
+    typeof payload.direction === 'string' ? payload.direction : undefined;
+  const from =
+    payload.from && typeof payload.from === 'object'
+      ? (payload.from as { phone_number?: string }).phone_number
+      : undefined;
+  const to = payload.to;
+  let toNumber: string | undefined;
+  if (Array.isArray(to)) toNumber = to[0]?.phone_number;
+  else if (to && typeof to === 'object') toNumber = (to as { phone_number?: string }).phone_number;
+
+  // Dirección del evento: outbound → from (quien envía), inbound → to (quien recibe).
+  if (direccion === 'outbound') {
+    if (typeof from === 'string' && from.trim()) return from.trim();
+  } else if (direccion === 'inbound') {
+    if (typeof toNumber === 'string' && toNumber.trim()) return toNumber.trim();
+  }
+  const id = payload.messaging_profile_id ?? (root as { messaging_profile_id?: string }).messaging_profile_id;
   return typeof id === 'string' && id.trim() ? id.trim() : null;
 }
 
@@ -262,22 +282,37 @@ webhooks.post('/telnyx', async (c) => {
   if (isTelnyxVoiceEvent(json)) {
     const voiceEvent = parseTelnyxVoiceEvent(json);
     if (voiceEvent) {
-      // La llamada se recibió EN un número del tenant: se resuelve por ese número.
-      // Voz: se consulta el canal `voice` (nunca `sms`).
-      const routingId = voiceEvent.to ?? voiceEvent.from;
+      // Voz: dirección del evento. outbound → from (quien llama), inbound → to
+      // (quien recibe la llamada en el número del tenant).
+      const direccion = voiceEvent.direction === 'outbound' ? voiceEvent.from : voiceEvent.to;
+      const routingId = direccion ?? voiceEvent.connectionId;
       if (!routingId) {
-        logger.warn('Webhook de voz de Telnyx sin número: se rechaza');
+        logger.warn('Webhook de voz de Telnyx sin número ni connection_id: se rechaza');
         return c.json({ error: 'routing_no_identificado' }, 401);
       }
-      const resuelto = await tenantPorRuteo(c.env, 'voice', routingId);
+      // Para voz se prefiere el connection_id (credenciales.voice.connection_id)
+      // antes que el número de teléfono.
+      let resuelto = null;
+      if (voiceEvent.connectionId) {
+        resuelto = await tenantPorRuteo(c.env, 'voice', voiceEvent.connectionId);
+      }
+      if (!resuelto && routingId !== voiceEvent.connectionId) {
+        resuelto = await tenantPorRuteo(c.env, 'voice', routingId);
+      }
       if (!resuelto) {
         logger.warn('Webhook de voz de Telnyx sin tenant conocido: se rechaza', {
           to: voiceEvent.to,
           from: voiceEvent.from,
+          connection_id: voiceEvent.connectionId,
         });
         return c.json({ error: 'tenant_desconocido' }, 401);
       }
-      const secreto = await secretoWebhookDelTenant(c.env, resuelto.tenantId, 'voice', routingId);
+      const secreto = await secretoWebhookDelTenant(
+        c.env,
+        resuelto.tenantId,
+        'voice',
+        routingId
+      );
       if (!secreto) {
         logger.warn('Webhook de voz: tenant sin secreto de verificación', {
           tenantId: resuelto.tenantId,
@@ -342,33 +377,76 @@ webhooks.post('/resend', async (c) => {
   const contentType = c.req.header('content-type') ?? '';
   const rawBody = await c.req.text();
 
-  let to = '';
-  let parsed: import('../channels/types').ParsedInbound;
-  if (
-    contentType.includes('multipart/form-data') ||
-    contentType.includes('application/x-www-form-urlencoded')
-  ) {
-    const params = new URLSearchParams(rawBody);
-    to = params.get('to') ?? '';
-    parsed = parseResendPayload({
-      from: params.get('from') ?? '',
-      to,
-      subject: params.get('subject') ?? '',
-      text: params.get('text') ?? '',
-      html: params.get('html') ?? '',
-    });
+  let from = '';
+  let toCandidatos: string[] = [];
+  let subject = '';
+  let text = '';
+  let html = '';
+
+  const esMultipart = contentType.includes('multipart/form-data');
+  const esUrlEncoded = contentType.includes('application/x-www-form-urlencoded');
+
+  if (esMultipart || esUrlEncoded) {
+    const form =
+      esMultipart ? await c.req.formData() : new URLSearchParams(rawBody);
+    const get = (name: string) => {
+      const v = form.get(name);
+      return typeof v === 'string' ? v : '';
+    };
+    from = get('from');
+    const toRaw = get('to');
+    toCandidatos = toRaw ? [toRaw] : [];
+    subject = get('subject');
+    text = get('text');
+    html = get('html');
   } else {
     const json = safeJson(rawBody);
-    to = typeof (json as { to?: unknown })?.to === 'string' ? (json as { to: string }).to : '';
-    parsed = parseResendPayload(json);
+    from = typeof (json as { from?: unknown })?.from === 'string' ? (json as { from: string }).from : '';
+    const toRaw = (json as { to?: unknown })?.to;
+    if (Array.isArray(toRaw)) {
+      toCandidatos = toRaw.filter((t): t is string => typeof t === 'string');
+    } else if (typeof toRaw === 'string') {
+      toCandidatos = [toRaw];
+    }
+    // data.to de Resend (objeto envuelto)
+    const dataTo = (json as { data?: { to?: unknown } })?.data?.to;
+    if (Array.isArray(dataTo)) {
+      toCandidatos.push(...dataTo.filter((t): t is string => typeof t === 'string'));
+    } else if (typeof dataTo === 'string') {
+      toCandidatos.push(dataTo);
+    }
+    subject = typeof (json as { subject?: unknown })?.subject === 'string' ? (json as { subject: string }).subject : '';
+    text = typeof (json as { text?: unknown })?.text === 'string' ? (json as { text: string }).text : '';
+    html = typeof (json as { html?: unknown })?.html === 'string' ? (json as { html: string }).html : '';
   }
 
-  // Resolver el tenant por la dirección de correo de destino (o su dominio).
-  const tenantId = to ? await getTenantByEmailRouting(c.env, to) : null;
+  // Resolver el tenant por la primera dirección de destino que enrute a un
+  // tenant conocido. Nunca hay fallback a un tenant por defecto.
+  let tenantId: string | null = null;
+  let toResuelto = '';
+  for (const candidato of toCandidatos) {
+    if (!candidato) continue;
+    const candidatoTenant = await getTenantByEmailRouting(c.env, candidato);
+    if (candidatoTenant) {
+      tenantId = candidatoTenant;
+      toResuelto = candidato;
+      break;
+    }
+  }
   if (!tenantId) {
-    logger.warn('Webhook de Resend: destinatario desconocido: se rechaza', { to });
+    logger.warn('Webhook de Resend: destinatario desconocido: se rechaza', {
+      to: toCandidatos.join(', ') || '<vacío>',
+    });
     return c.json({ error: 'destinatario_desconocido' }, 401);
   }
+
+  const parsed = parseResendPayload({
+    from,
+    to: toResuelto,
+    subject,
+    text,
+    html,
+  });
 
   // Verificar la firma Svix con el secreto de email de ESE tenant.
   const secreto = await secretoWebhookDelTenant(c.env, tenantId, 'email');

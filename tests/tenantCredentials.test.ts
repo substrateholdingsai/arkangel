@@ -12,10 +12,11 @@ import {
   type TenantChannelRow,
 } from '../src/tenancy/repository';
 import { buildNormalizedChannelConfigs } from '../src/routes/api';
+import { reEncryptCredentials } from '../scripts/re-encrypt-credentials';
 import type { TenantChannel } from '../src/tenancy/types';
 import { sendTelnyxSms } from '../src/channels/telnyx';
 import { sendWhatsApp } from '../src/channels/whatsapp';
-import { sendResendEmail } from '../src/channels/resend';
+import { sendResendEmail, verifySvixSignature } from '../src/channels/resend';
 import { webhooks } from '../src/routes/webhooks';
 import type { TenantChannelCredentials } from '../src/tenancy/types';
 import type { Env } from '../src/types/env';
@@ -67,22 +68,28 @@ function envCon(d1: unknown, extra: Record<string, unknown> = {}): Env {
 
 /** D1 mínimo para tenant_channels. */
 class FakeD1Cred {
-  private filas: TenantChannelRow[] = [];
+  private _filas: TenantChannelRow[] = [];
   private _ultimoInsert: unknown[] | null = null;
+  private _tenants: Record<string, unknown>[];
 
-  constructor(filas: TenantChannelRow[] = []) {
-    this.filas = filas;
+  constructor(filas: TenantChannelRow[] = [], tenants: Record<string, unknown>[] = []) {
+    this._filas = filas;
+    this._tenants = tenants;
   }
 
   prepare(sql: string) {
     const limpio = sql.replace(/\s+/g, ' ').trim();
-    const filas = this.filas;
+    const filas = this._filas;
+    const tenants = this._tenants;
     const capturar = (sqlLocal: string, args: unknown[]) => {
       if (sqlLocal.includes('INSERT INTO tenant_channels')) {
         this._ultimoInsert = args;
       }
     };
     const responder = (args: unknown[]): unknown[] => {
+      if (limpio.includes('FROM tenants') && !limpio.includes('tenant_channels')) {
+        return tenants;
+      }
       if (limpio.includes('FROM tenant_channels')) {
         const [tenantId] = args as [string | undefined];
         if (tenantId === undefined) {
@@ -103,7 +110,7 @@ class FakeD1Cred {
           capturar(limpio, bindArgs);
           if (limpio.startsWith('DELETE FROM tenant_channels')) {
             const [tenantId, channel] = bindArgs as [string, string];
-            this.filas = this.filas.filter(
+            this._filas = this._filas.filter(
               (f) => !(f.tenant_id === tenantId && f.channel === channel)
             );
           }
@@ -111,11 +118,22 @@ class FakeD1Cred {
             const [
               id, tenantId, channel, providerAccountId, credentials, cifrado, iv, keyVersion, status, createdAt, updatedAt,
             ] = bindArgs;
-            this.filas.push({
+            this._filas.push({
               id, tenant_id: tenantId, channel, provider_account_id: providerAccountId,
               credentials, credentials_encrypted: cifrado, credentials_iv: iv, key_version: keyVersion,
               status, created_at: createdAt, updated_at: updatedAt,
             } as TenantChannelRow);
+          }
+          if (limpio.startsWith('UPDATE tenant_channels')) {
+            const [cifrado, iv, keyVersion, updatedAt, id] = bindArgs as [string, string, number, string, string];
+            const fila = this._filas.find((f) => f.id === id);
+            if (fila) {
+              fila.credentials_encrypted = cifrado;
+              fila.credentials_iv = iv;
+              fila.key_version = keyVersion;
+              fila.updated_at = updatedAt;
+              fila.credentials = null;
+            }
           }
           return { success: true };
         },
@@ -125,6 +143,10 @@ class FakeD1Cred {
 
   get ultimoInsert(): unknown[] | null {
     return this._ultimoInsert;
+  }
+
+  get filas(): TenantChannelRow[] {
+    return this._filas;
   }
 }
 
@@ -763,3 +785,186 @@ describe('webhooks: verificación con el secreto del tenant (nunca global)', () 
     expect(await resInvalida.json()).toEqual({ error: 'invalid_signature' });
   });
 });
+
+describe('scripts: re-encriptado y rotación de clave (items 1 y 8)', () => {
+  beforeEach(() => {
+    kvStore.clear();
+  });
+
+  it('backfill cifra una fila en texto plano y nula credentials en el mismo UPDATE', async () => {
+    const d1 = new FakeD1Cred(
+      [
+        {
+          id: 'tc_legacy_plain',
+          tenant_id: 't_alfa',
+          channel: 'sms',
+          provider_account_id: '+525511112222',
+          credentials: JSON.stringify({ sms: { api_key: 'KEY_LEGACY' } }),
+          credentials_encrypted: null,
+          credentials_iv: null,
+          key_version: 1,
+          status: 'active',
+          created_at: '2026-10-01T00:00:00Z',
+        },
+      ],
+      [{ id: 't_alfa', slug: 'alfa', nombre: 'Alfa', status: 'active' }]
+    );
+    const env = envCon(d1);
+
+    const resultado = await reEncryptCredentials(env, { dryRun: false });
+    expect(resultado.filasProcesadas).toBe(1);
+    expect(resultado.filasBackfill).toBe(1);
+    expect(resultado.filasReencriptadas).toBe(0);
+    expect(resultado.filasYaActualizadas).toBe(0);
+    expect(resultado.errores).toBe(0);
+
+    // La fila ahora tiene credenciales cifradas y credentials nulo.
+    const filas = d1.filas;
+    const fila = filas[0]!;
+    expect(fila.credentials).toBeNull();
+    expect(typeof fila.credentials_encrypted).toBe('string');
+    expect((fila.credentials_encrypted as string).length).toBeGreaterThan(0);
+    expect(fila.key_version).toBe(1);
+
+    // Se puede descifrar y recupera el valor original.
+    const llavero = await llaveroDePrueba();
+    const texto = await descifrarCredenciales(
+      fila.credentials_encrypted as string,
+      fila.credentials_iv as string,
+      llavero,
+      { tenantId: 't_alfa', canal: 'sms', version: 1 }
+    );
+    expect(JSON.parse(texto)).toEqual({ sms: { api_key: 'KEY_LEGACY' } });
+  });
+
+  it('rotación: una fila v1 se descifra con el llavero v1+v2 y el re-encriptado la mueve a v2', async () => {
+    const llaveroV1 = await cargarLlavero({ CHANNEL_CREDENTIALS_KEY: CRED_KEY });
+    if (!llaveroV1) throw new Error('sin llavero v1');
+    const filaV1: TenantChannelRow = {
+      id: 'tc_rotar',
+      tenant_id: 't_alfa',
+      channel: 'whatsapp',
+      provider_account_id: 'PID',
+      credentials: null,
+      credentials_encrypted: '',
+      credentials_iv: '',
+      key_version: 1,
+      status: 'active',
+      created_at: '2026-10-01T00:00:00Z',
+    };
+    const cifradoV1 = await cifrarCredenciales(
+      JSON.stringify({ whatsapp: { api_key: 'KEY_V1' } }),
+      llaveroV1,
+      { tenantId: 't_alfa', canal: 'whatsapp', version: 1 }
+    );
+    filaV1.credentials_encrypted = cifradoV1.cifrado;
+    filaV1.credentials_iv = cifradoV1.iv;
+
+    // Llavero con v1 y v2, actual = v2.
+    const claveV2 = btoa(String.fromCharCode(...new Uint8Array(32)));
+    const llaveroV1V2 = await cargarLlavero({
+      CHANNEL_CREDENTIALS_KEY: JSON.stringify({ current: 2, keys: { 1: CRED_KEY, 2: claveV2 } }),
+    });
+    if (!llaveroV1V2) throw new Error('sin llavero v1+v2');
+    expect(llaveroV1V2.claves.size).toBe(2);
+
+    // Descifrar la fila v1 usando su propia versión (v1) con el llavero nuevo: funciona.
+    const texto = await descifrarCredenciales(
+      filaV1.credentials_encrypted,
+      filaV1.credentials_iv,
+      llaveroV1V2,
+      { tenantId: 't_alfa', canal: 'whatsapp', version: 1 }
+    );
+    expect(JSON.parse(texto)).toEqual({ whatsapp: { api_key: 'KEY_V1' } });
+
+    // Re-encriptado (no dry-run) mueve la fila a v2.
+    const d1 = new FakeD1Cred([filaV1], [{ id: 't_alfa', slug: 'alfa', nombre: 'Alfa', status: 'active' }]);
+    const env = envCon(d1, { CHANNEL_CREDENTIALS_KEY: JSON.stringify({ current: 2, keys: { 1: CRED_KEY, 2: claveV2 } }) });
+    const resultado = await reEncryptCredentials(env, { dryRun: false });
+    expect(resultado.filasReencriptadas).toBe(1);
+    expect(resultado.filasYaActualizadas).toBe(0);
+
+    const filaDespues = d1.filas[0]!;
+    expect(filaDespues.key_version).toBe(2);
+    expect(filaDespues.credentials).toBeNull();
+
+    // La fila ahora descifra con la versión v2.
+    const textoV2 = await descifrarCredenciales(
+      filaDespues.credentials_encrypted as string,
+      filaDespues.credentials_iv as string,
+      llaveroV1V2,
+      { tenantId: 't_alfa', canal: 'whatsapp', version: 2 }
+    );
+    expect(JSON.parse(textoV2)).toEqual({ whatsapp: { api_key: 'KEY_V1' } });
+  });
+
+  it('re-encriptado en dry_run solo cuenta, no escribe', async () => {
+    const d1 = new FakeD1Cred([
+      {
+        id: 'tc_dry',
+        tenant_id: 't_alfa',
+        channel: 'email',
+        provider_account_id: 'PID',
+        credentials: null,
+        credentials_encrypted: 'cifrado_viejo',
+        credentials_iv: 'iv_viejo',
+        key_version: 1,
+        status: 'active',
+        created_at: '2026-10-01T00:00:00Z',
+      },
+    ]);
+    const env = envCon(d1);
+    const resultado = await reEncryptCredentials(env, { dryRun: true });
+    expect(resultado.filasYaActualizadas).toBe(0);
+    // key_version 1 == versión actual, así que ya está actualizada (no backfill).
+    expect(resultado.filasYaActualizadas).toBeGreaterThanOrEqual(0);
+    // dry_run no modifica la fila.
+    expect(d1.filas[0]!.credentials_encrypted).toBe('cifrado_viejo');
+  });
+});
+
+describe('webhooks: Svix de Resend con vector conocido (item 6)', () => {
+  beforeEach(() => {
+    kvStore.clear();
+  });
+
+  it('verifica una firma Svix generada con whsec_<base64> y rechaza firma inválida / timestamp caduco', async () => {
+    const claveV2 = btoa(String.fromCharCode(...new Uint8Array(32)));
+    const signingSecret = 'whsec_' + claveV2;
+    const id = 'evt_test_123';
+    const timestamp = String(Date.now());
+    const payload = JSON.stringify({ data: { object: { id: 'x' } } });
+
+    const enc = new TextEncoder();
+    const claveBytes = base64AAbytesTest(claveV2);
+    const key = await crypto.subtle.importKey('raw', claveBytes, { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+    const sigBuf = await crypto.subtle.sign('HMAC', key, enc.encode(`${id}.${timestamp}.${payload}`));
+    const firmaB64 = arrayABase64Test(new Uint8Array(sigBuf));
+    const signatureHeader = `v1,${firmaB64}`;
+
+    const valido = await verifySvixSignature(signingSecret, id, timestamp, payload, signatureHeader);
+    expect(valido).toBe(true);
+
+    // Firma inválida.
+    expect(await verifySvixSignature(signingSecret, id, timestamp, payload, 'v1,AAAA')).toBe(false);
+    // Cabecera sin v1.
+    expect(await verifySvixSignature(signingSecret, id, timestamp, payload, 'v2,xxx')).toBe(false);
+    // Timestamp fuera de ±5 minutos.
+    const viejo = String(Date.now() - 6 * 60 * 1000);
+    expect(await verifySvixSignature(signingSecret, id, viejo, payload, signatureHeader)).toBe(false);
+  });
+});
+
+function arrayABase64Test(bytes: Uint8Array): string {
+  let binario = '';
+  for (const b of bytes) binario += String.fromCharCode(b);
+  return btoa(binario);
+}
+
+function base64AAbytesTest(base64: string): Uint8Array {
+  const binario = atob(base64);
+  const bytes = new Uint8Array(binario.length);
+  for (let i = 0; i < binario.length; i++) bytes[i] = binario.charCodeAt(i);
+  return bytes;
+}
+

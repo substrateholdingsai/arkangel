@@ -27,6 +27,7 @@ import { routingIdDeInbound } from '../src/tenancy/context';
 import { mergeChannelCredentials, getEnabledChannels } from '../src/tenancy/channels';
 import type { Tenant, TenantChannel } from '../src/tenancy/types';
 import type { Env } from '../src/types/env';
+import type { TelnyxCallConfig } from '../src/channels/telnyxVoice';
 
 describe('CANACO SERVYTUR MÉRIDA — Configuración y Servicios Camerales', () => {
   beforeEach(() => {
@@ -73,6 +74,12 @@ describe('CANACO SERVYTUR MÉRIDA — Configuración y Servicios Camerales', () 
     TELNYX_CONNECTION_ID: 'conn_mid_voice',
     ARKANGEL_WEBHOOK_SECRET: 'test_canaco_secret',
   } as unknown as Env;
+
+  const voiceOverride: TelnyxCallConfig = {
+    apiKey: 'KEY_TELNYX_TEST_MID',
+    fromNumber: '+529999253060',
+    connectionId: 'conn_mid_voice',
+  };
 
   describe('1. Identidad Legal y Ventana NOM-184 en D1', () => {
     it('resuelve la configuración con Razón Social oficial y Registro SIEM 2026', () => {
@@ -185,7 +192,7 @@ describe('CANACO SERVYTUR MÉRIDA — Configuración y Servicios Camerales', () 
         json: async () => ({ data: { id: 'asst_maria_canaco_1' } }),
       } as unknown as Response);
 
-      const res = await createCanacoMeridaAssistant(fakeEnv);
+      const res = await createCanacoMeridaAssistant(fakeEnv, voiceOverride);
       expect(fetchSpy).toHaveBeenCalled();
       const reqBody = JSON.parse(fetchSpy.mock.calls[0]![1]?.body as string);
 
@@ -206,7 +213,7 @@ describe('CANACO SERVYTUR MÉRIDA — Configuración y Servicios Camerales', () 
         json: async () => ({ data: { status: 'bridged' } }),
       } as unknown as Response);
 
-      const res = await bridgeCall(fakeEnv, 'v3:call_mid_123', CANACO_MERIDA_OFFICE_PHONE);
+      const res = await bridgeCall(fakeEnv, 'v3:call_mid_123', CANACO_MERIDA_OFFICE_PHONE, voiceOverride);
       expect(res.ok).toBe(true);
       expect(fetchSpy).toHaveBeenCalled();
       const calledUrl = fetchSpy.mock.calls[0]![0] as string;
@@ -238,9 +245,10 @@ describe('CANACO SERVYTUR MÉRIDA — Configuración y Servicios Camerales', () 
       const res = await processTelnyxVoiceEvent(mockEnv, {
         eventType: 'call.human_escalation',
         callControlId: 'v3:call_mid_human',
+        to: CANACO_MERIDA_OFFICE_PHONE,
         customHeaders: { 'X-Tenant-ID': 'canaco_merida' },
         raw: {},
-      });
+      }, voiceOverride);
 
       expect(res.ok).toBe(true);
       expect(res.actionTaken).toBe('call_bridged_to_human');

@@ -659,26 +659,53 @@ describe('freno de ensayo (DRY_RUN)', () => {
 });
 
 describe('testChannelConnectivity (diagnóstico de canales)', () => {
-  it('falla fail-closed si faltan credenciales en el entorno', async () => {
-    const emptyEnv = {} as Env;
-    const resWa = await testChannelConnectivity(emptyEnv, { channel: 'whatsapp' });
+  const waCreds = {
+    whatsapp: {
+      api_key: 'KEY_TEST',
+      from_number: '+525512345678',
+      webhook_secret: 'sk_test_wh',
+    },
+  };
+  const smsCreds = {
+    sms: { api_key: 'KEY_TEST', messaging_profile_id: 'prof_123', from_number: '+525512345678' },
+  };
+  const emailCreds = {
+    email: { api_key: 're_12345', from_email: 'avisos@despacho.mx', webhook_secret: 'whsec_test' },
+  };
+
+  it('falla fail-closed si faltan credenciales del tenant', async () => {
+    const emptyEnv = { CHANNEL_CREDENTIALS_KEY: CANAL_CRED_KEY } as Env;
+    const resWa = await testChannelConnectivity(emptyEnv, {
+      channel: 'whatsapp',
+      credentials: undefined,
+    });
     expect(resWa.ok).toBe(false);
-    expect(resWa.error).toContain('TELNYX_API_KEY');
+    expect(resWa.error).toContain('credenciales del tenant');
 
-    const resSms = await testChannelConnectivity(emptyEnv, { channel: 'sms' });
+    const resSms = await testChannelConnectivity(emptyEnv, {
+      channel: 'sms',
+      credentials: undefined,
+    });
     expect(resSms.ok).toBe(false);
-    expect(resSms.error).toContain('TELNYX_API_KEY');
+    expect(resSms.error).toContain('credenciales del tenant');
 
-    const resEmail = await testChannelConnectivity(emptyEnv, { channel: 'email' });
+    const resEmail = await testChannelConnectivity(emptyEnv, {
+      channel: 'email',
+      credentials: undefined,
+    });
     expect(resEmail.ok).toBe(false);
-    expect(resEmail.error).toContain('RESEND_API_KEY');
+    expect(resEmail.error).toContain('credenciales del tenant');
   });
 
   it('valida formato de número E.164 para WhatsApp', async () => {
-    const envWithKey = { TELNYX_API_KEY: 'KEY_TEST' } as Env;
+    const envWithKey = {
+      CHANNEL_CREDENTIALS_KEY: CANAL_CRED_KEY,
+      TELNYX_API_KEY: 'KEY_TEST',
+    } as Env;
     const resInvalid = await testChannelConnectivity(envWithKey, {
       channel: 'whatsapp',
       provider_account_id: '5512345678', // sin +
+      credentials: waCreds,
     });
     expect(resInvalid.ok).toBe(false);
     expect(resInvalid.error).toContain('E.164');
@@ -686,6 +713,7 @@ describe('testChannelConnectivity (diagnóstico de canales)', () => {
 
   it('en modo DRY_RUN valida exitosamente sin llamadas de red', async () => {
     const dryEnv = {
+      CHANNEL_CREDENTIALS_KEY: CANAL_CRED_KEY,
       DRY_RUN: 'true',
       TELNYX_API_KEY: 'KEY_TEST',
       RESEND_API_KEY: 're_12345',
@@ -694,6 +722,7 @@ describe('testChannelConnectivity (diagnóstico de canales)', () => {
     const resWa = await testChannelConnectivity(dryEnv, {
       channel: 'whatsapp',
       provider_account_id: '+525512345678',
+      credentials: waCreds,
     });
     expect(resWa.ok).toBe(true);
     expect(resWa.details).toContain('Dry-Run');
@@ -701,12 +730,14 @@ describe('testChannelConnectivity (diagnóstico de canales)', () => {
     const resSms = await testChannelConnectivity(dryEnv, {
       channel: 'sms',
       provider_account_id: 'prof_123',
+      credentials: smsCreds,
     });
     expect(resSms.ok).toBe(true);
 
     const resEmail = await testChannelConnectivity(dryEnv, {
       channel: 'email',
       from_address: 'avisos@despacho.mx',
+      credentials: emailCreds,
     });
     expect(resEmail.ok).toBe(true);
   });
@@ -721,6 +752,7 @@ describe('testChannelConnectivity (diagnóstico de canales)', () => {
 
     try {
       const realEnv = {
+        CHANNEL_CREDENTIALS_KEY: CANAL_CRED_KEY,
         DRY_RUN: 'false',
         TELNYX_API_KEY: 'KEY_INVALIDA',
       } as Env;
@@ -728,6 +760,7 @@ describe('testChannelConnectivity (diagnóstico de canales)', () => {
       const res = await testChannelConnectivity(realEnv, {
         channel: 'whatsapp',
         provider_account_id: '+525512345678',
+        credentials: waCreds,
       });
       expect(res.ok).toBe(false);
       expect(res.error).toContain('401');
@@ -745,6 +778,7 @@ describe('testChannelConnectivity (diagnóstico de canales)', () => {
 
     try {
       const realEnv = {
+        CHANNEL_CREDENTIALS_KEY: CANAL_CRED_KEY,
         DRY_RUN: 'false',
         RESEND_API_KEY: 're_valid_key',
       } as Env;
@@ -752,6 +786,7 @@ describe('testChannelConnectivity (diagnóstico de canales)', () => {
       const res = await testChannelConnectivity(realEnv, {
         channel: 'email',
         from_address: 'avisos@despacho.mx',
+        credentials: emailCreds,
       });
       expect(res.ok).toBe(true);
       expect(res.status).toBe('connected');

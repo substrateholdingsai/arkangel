@@ -15,15 +15,14 @@ export async function authenticateCobre(
   tenantId = 'default',
   credentials?: { userId?: string; secret?: string; baseUrl?: string }
 ): Promise<string | null> {
-  const userId = credentials?.userId ?? env.COBRE_USER_ID;
-  const secret = credentials?.secret ?? env.COBRE_SECRET;
-  const baseUrl = (credentials?.baseUrl ?? env.COBRE_BASE_URL ?? DEFAULT_COBRE_BASE_URL).replace(
-    /\/+$/,
-    ''
-  );
+  // Fail-closed: solo credenciales propias del tenant. Nunca se cae a
+  // COBRE_USER_ID / COBRE_SECRET / COBRE_BASE_URL del entorno.
+  const userId = credentials?.userId;
+  const secret = credentials?.secret;
+  const baseUrl = (credentials?.baseUrl ?? DEFAULT_COBRE_BASE_URL).replace(/\/+$/, '');
 
   if (!userId || !secret) {
-    logger.warn('Credenciales de Cobre ausentes (COBRE_USER_ID / COBRE_SECRET)');
+    logger.warn('Credenciales de Cobre ausentes para el tenant');
     return null;
   }
 

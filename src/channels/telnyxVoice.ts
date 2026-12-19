@@ -95,7 +95,12 @@ export interface WebRTCCredentialsResult {
 }
 
 /**
- * Resuelve las credenciales de Telnyx para voz desde el entorno o configuración.
+ * Resuelve las credenciales de Telnyx para voz.
+ *
+ * Solo credenciales propias del tenant (override). Nunca se cae a los
+ * secretos globales de entorno (TELNYX_API_KEY / TELNYX_FROM_NUMBER /
+ * TELNYX_CONNECTION_ID / TELNYX_ASSISTANT_ID): el envío de voz falla cerrado
+ * si el tenant no provee credenciales.
  */
 function resolveVoiceConfig(
   env: Env,
@@ -105,13 +110,9 @@ function resolveVoiceConfig(
   fromNumber: string;
   connectionId?: string;
 } | null {
-  // Las credenciales propias del tenant (override) tienen prioridad; el entorno
-  // del Worker solo es fallback cuando el tenant no provee credenciales.
-  const apiKey = override?.apiKey ?? env.TELNYX_API_KEY;
-  const fromNumber = override?.fromNumber ?? env.TELNYX_FROM_NUMBER;
-  const connectionId =
-    override?.connectionId ??
-    (env as unknown as { TELNYX_CONNECTION_ID?: string }).TELNYX_CONNECTION_ID;
+  const apiKey = override?.apiKey;
+  const fromNumber = override?.fromNumber;
+  const connectionId = override?.connectionId;
 
   if (!apiKey || !fromNumber) {
     return null;
@@ -172,7 +173,7 @@ export async function dialCall(
     bodyPayload.stream_url = params.streamUrl;
     bodyPayload.stream_track = 'both_tracks';
   }
-  const assistantId = params.assistantId ?? env.TELNYX_ASSISTANT_ID;
+  const assistantId = params.assistantId;
   if (assistantId) {
     bodyPayload.assistant = {
       id: assistantId,
@@ -539,7 +540,7 @@ export async function startAIAssistant(
   const config = resolveVoiceConfig(env, override);
   if (!config) return { ok: false, error: 'Telnyx no configurado' };
 
-  const assistantId = params?.assistantId ?? env.TELNYX_ASSISTANT_ID;
+  const assistantId = params?.assistantId;
   const payload: Record<string, unknown> = {};
 
   if (assistantId) {
@@ -686,6 +687,8 @@ export interface TelnyxVoiceEvent {
   clientState?: string;
   from?: string;
   to?: string;
+  direction?: 'inbound' | 'outbound';
+  connectionId?: string;
   state?: string;
   hangupSource?: string;
   hangupCause?: string;
@@ -727,6 +730,8 @@ export function parseTelnyxVoiceEvent(payload: unknown): TelnyxVoiceEvent | null
           client_state?: string;
           from?: string;
           to?: string;
+          direction?: 'inbound' | 'outbound';
+          connection_id?: string;
           state?: string;
           hangup_source?: string;
           hangup_cause?: string;
@@ -779,6 +784,8 @@ export function parseTelnyxVoiceEvent(payload: unknown): TelnyxVoiceEvent | null
     clientState: p.client_state,
     from: p.from,
     to: p.to,
+    direction: p.direction,
+    connectionId: p.connection_id,
     state: p.state,
     hangupSource: p.hangup_source,
     hangupCause: p.hangup_cause,
@@ -800,7 +807,8 @@ export function parseTelnyxVoiceEvent(payload: unknown): TelnyxVoiceEvent | null
  */
 export async function processTelnyxVoiceEvent(
   env: Env,
-  event: TelnyxVoiceEvent
+  event: TelnyxVoiceEvent,
+  override?: TelnyxCallConfig
 ): Promise<{ ok: boolean; actionTaken?: string }> {
   let caseId = event.customHeaders?.['X-Case-ID'] || event.customHeaders?.['x-case-id'];
   let tenantId = event.customHeaders?.['X-Tenant-ID'] || event.customHeaders?.['x-tenant-id'];
@@ -866,7 +874,6 @@ export async function processTelnyxVoiceEvent(
             : undefined;
 
         await startAIAssistant(env, event.callControlId, {
-          assistantId: env.TELNYX_ASSISTANT_ID,
           clientState: event.clientState,
           ...(greeting ? { greeting } : {}),
         });
@@ -877,13 +884,10 @@ export async function processTelnyxVoiceEvent(
 
     case 'call.refer':
     case 'call.human_escalation': {
-      const destination =
-        ctx.tenantId === 'canaco_merida'
-          ? CANACO_MERIDA_OFFICE_PHONE
-          : event.to || env.TELNYX_FROM_NUMBER;
+      const destination = event.to;
 
-      if (event.callControlId) {
-        await bridgeCall(env, event.callControlId, destination);
+      if (event.callControlId && destination) {
+        await bridgeCall(env, event.callControlId, destination, override);
       }
 
       await logEvent(ctx, 'telnyx.call_bridged_human', {
@@ -955,8 +959,7 @@ export async function processTelnyxVoiceEvent(
           lowerSummary.includes('ejecutivo') ||
           lowerSummary.includes('oficina')
         ) {
-          const destination =
-            ctx.tenantId === 'canaco_merida' ? CANACO_MERIDA_OFFICE_PHONE : env.TELNYX_FROM_NUMBER;
+          const destination = event.to ?? undefined;
           await logEvent(ctx, 'telnyx.human_escalation_requested', {
             caseId,
             clientId,
@@ -1007,7 +1010,7 @@ export async function processTelnyxVoiceEvent(
       });
 
       if (event.amdResult === 'machine' && event.callControlId) {
-        await hangupCall(env, event.callControlId);
+        await hangupCall(env, event.callControlId, override);
         if (caseId) {
           await recordMessage(ctx, {
             caseId,

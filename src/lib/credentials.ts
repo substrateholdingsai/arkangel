@@ -80,6 +80,9 @@ async function importarClave(valorB64: string): Promise<CryptoKey> {
  * sin cifrado: solo filas legacy en texto plano si se permiten). Lanza cuando
  * el valor está presente pero no es una clave base64 raw de 32 bytes ni un
  * llavero JSON válido: falla cerrado al arranque, nunca en silencio.
+ *
+ * El llavero importado se cachea por isolate (clave = secreto crudo) para no
+ * volver a importar claves criptográficas en cada fila de `mapChannel`.
  */
 export async function cargarLlavero(
   env: { CHANNEL_CREDENTIALS_KEY?: string | undefined }
@@ -87,6 +90,18 @@ export async function cargarLlavero(
   const raw = env.CHANNEL_CREDENTIALS_KEY;
   if (!raw) return null;
 
+  const cacheado = llaveroCache.get(raw);
+  if (cacheado) return cacheado;
+
+  const llavero = await cargarLlaveroSinCache(raw);
+  llaveroCache.set(raw, llavero);
+  return llavero;
+}
+
+/** Cache de llaveros por isolate, indexados por el secreto crudo. */
+const llaveroCache = new Map<string, Llavero>();
+
+async function cargarLlaveroSinCache(raw: string): Promise<Llavero> {
   const claves = new Map<number, CryptoKey>();
   let actual = 1;
 
@@ -107,7 +122,7 @@ export async function cargarLlavero(
   ) {
     actual = secreto.current;
     for (const [versionStr, valor] of Object.entries(secreto.keys)) {
-      const version = Number(versionStr);
+        const version = Number(versionStr);
       if (!Number.isFinite(version) || version < 1) continue;
       const valorStr = typeof valor === 'string' ? valor : undefined;
       if (!valorStr || !esClaveRaw32(valorStr)) {
