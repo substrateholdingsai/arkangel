@@ -9,22 +9,20 @@
 import { nowIso } from './db';
 import { logger } from '../lib/logger';
 import { maskPhone } from '../lib/phone';
-import { recordPromise } from './promesas';
 import { logEventForTenant } from './eventos';
-import { resolveTenantContext } from '../tenancy/context';
 import { notifyArkLedgerPayment } from './arkLedgerWebhook';
 import type { Env } from '../types/env';
 
 export interface DebtorPortalFinancials {
   originalAmountCents: number;
-  originalAmountFormatted: string;
+  originalAmountFormatted: string | null;
   discountPct: number;
   discountAmountCents: number;
-  discountAmountFormatted: string;
+  discountAmountFormatted: string | null;
   payableAmountCents: number;
-  payableAmountFormatted: string;
+  payableAmountFormatted: string | null;
   installments: number;
-  paymentReference: string;
+  paymentReference: string | null;
 }
 
 export interface DebtorPortalDebtor {
@@ -36,8 +34,8 @@ export interface DebtorPortalDebtor {
 export interface DebtorPortalCreditor {
   razonSocial: string;
   condusefRegistro: string;
-  bankName: string;
-  clabe: string;
+  bankName: string | null;
+  clabe: string | null;
   rfc?: string | null;
 }
 
@@ -70,18 +68,18 @@ export interface PaymentConfirmationResult {
 }
 
 export interface DebtorLegalDocument {
-  folio: string;
+  folio: string | null;
   fechaEmision: string;
   tipoDocumento: 'carta_convenio' | 'carta_finiquito';
   razonSocial: string;
   condusefRegistro: string;
   deudorNombre: string;
-  montoOriginal: string;
+  montoOriginal: string | null;
   descuento: string;
-  montoLiquidar: string;
-  clabe: string;
-  banco: string;
-  referencia: string;
+  montoLiquidar: string | null;
+  clabe: string | null;
+  banco: string | null;
+  referencia: string | null;
   vigencia: string;
   clausulas: string[];
   selloDigital: string;
@@ -151,10 +149,20 @@ function formatMXN(cents: number): string {
 
 /**
  * Consulta la información pública y sanitizada para el portal del deudor.
- * Fail-closed: si el identificador no existe, retorna null. No expone datos sensibles no enmascarados.
+ * Fail-closed: si el identificador no existe, retorna null. No expone datos
+ * sensibles no enmascarados.
+ *
+ * - `tenantId` aísla la consulta al tenant que firma el enlace.
+ * - `verified` true solo después de verificar al titular (OTP/RFC-PIN): solo
+ *   entonces se exponen monto, CLABE y documento de liquidación.
  */
-export async function getDebtorPortalData(env: Env, id: string): Promise<DebtorPortalData | null> {
+export async function getDebtorPortalData(
+  env: Env,
+  id: string,
+  opts?: { tenantId?: string; verified?: boolean }
+): Promise<DebtorPortalData | null> {
   const cleanId = id.trim();
+  const verified = opts?.verified === true;
 
   // 1. Si es un convenio acordado (agr_...)
   if (cleanId.startsWith('agr_')) {
@@ -171,15 +179,14 @@ export async function getDebtorPortalData(env: Env, id: string): Promise<DebtorP
        JOIN cases c ON a.case_id = c.id
        JOIN clients cl ON a.client_id = cl.id
        JOIN tenants t ON a.tenant_id = t.id
-       WHERE a.id = ?
+       WHERE a.id = ?${opts?.tenantId ? ' AND t.id = ?' : ''}
        LIMIT 1`
     )
-      .bind(cleanId)
+      .bind(...(opts?.tenantId ? [cleanId, opts.tenantId] : [cleanId]))
       .first<any>();
 
     if (!agreement) return null;
 
-    // Verificar si el caso en general ya fue liquidado
     const isPaid = agreement.case_status === 'paid' || agreement.status === 'fulfilled';
     const isExpired =
       !isPaid &&
@@ -194,11 +201,35 @@ export async function getDebtorPortalData(env: Env, id: string): Promise<DebtorP
           ? 'payment_reported'
           : 'pending';
 
-    const clabe = agreement.clabe || '646180123456789012';
+    const clabe = agreement.clabe || null;
     const discountAmountCents = Math.max(
       0,
       agreement.original_amount_cents - agreement.agreed_amount_cents
     );
+
+    const financials: DebtorPortalFinancials = verified
+      ? {
+          originalAmountCents: agreement.original_amount_cents,
+          originalAmountFormatted: formatMXN(agreement.original_amount_cents),
+          discountPct: agreement.discount_pct,
+          discountAmountCents,
+          discountAmountFormatted: formatMXN(discountAmountCents),
+          payableAmountCents: agreement.agreed_amount_cents,
+          payableAmountFormatted: formatMXN(agreement.agreed_amount_cents),
+          installments: agreement.installments ?? 1,
+          paymentReference: agreement.id.replace('agr_', 'CONV-').toUpperCase(),
+        }
+      : {
+          originalAmountCents: 0,
+          originalAmountFormatted: null,
+          discountPct: 0,
+          discountAmountCents: 0,
+          discountAmountFormatted: null,
+          payableAmountCents: 0,
+          payableAmountFormatted: null,
+          installments: 0,
+          paymentReference: null,
+        };
 
     return {
       portalId: agreement.id,
@@ -213,20 +244,10 @@ export async function getDebtorPortalData(env: Env, id: string): Promise<DebtorP
       creditor: {
         razonSocial: agreement.razon_social || 'Despacho de Cobranza Autorizado',
         condusefRegistro: agreement.condusef_registro || 'CONDUSEF-REG-VALIDADO',
-        bankName: getBankNameFromClabe(clabe),
-        clabe,
+        bankName: verified ? getBankNameFromClabe(clabe) : null,
+        clabe: verified ? clabe : null,
       },
-      financials: {
-        originalAmountCents: agreement.original_amount_cents,
-        originalAmountFormatted: formatMXN(agreement.original_amount_cents),
-        discountPct: agreement.discount_pct,
-        discountAmountCents,
-        discountAmountFormatted: formatMXN(discountAmountCents),
-        payableAmountCents: agreement.agreed_amount_cents,
-        payableAmountFormatted: formatMXN(agreement.agreed_amount_cents),
-        installments: agreement.installments ?? 1,
-        paymentReference: agreement.id.replace('agr_', 'CONV-').toUpperCase(),
-      },
+      financials,
       expiresAt: agreement.expires_at,
       isExpired,
       legalNotice:
@@ -247,29 +268,31 @@ export async function getDebtorPortalData(env: Env, id: string): Promise<DebtorP
      FROM cases c
      JOIN clients cl ON c.client_id = cl.id
      JOIN tenants t ON c.tenant_id = t.id
-     WHERE c.id = ?
+     WHERE c.id = ?${opts?.tenantId ? ' AND t.id = ?' : ''}
      LIMIT 1`
   )
-    .bind(cleanId)
+    .bind(...(opts?.tenantId ? [cleanId, opts.tenantId] : [cleanId]))
     .first<any>();
 
   if (!caseRow) return null;
 
+  const tenantId = caseRow.tenant_id;
+
   // Buscar si ya existe un convenio previo para este caso
   const existingAgr = await env.DB.prepare(
-    `SELECT * FROM a2a_agreements WHERE case_id = ? ORDER BY created_at DESC LIMIT 1`
+    `SELECT * FROM a2a_agreements WHERE case_id = ? AND tenant_id = ? ORDER BY created_at DESC LIMIT 1`
   )
-    .bind(caseRow.id)
+    .bind(caseRow.id, tenantId)
     .first<any>();
 
   // Obtener contrato para CLABE específica del titular
   const contract = await env.DB.prepare(
     `SELECT clabe FROM contracts WHERE tenant_id = ? AND client_id = ? ORDER BY updated_at DESC LIMIT 1`
   )
-    .bind(caseRow.tenant_id, caseRow.client_id)
+    .bind(tenantId, caseRow.client_id)
     .first<{ clabe: string | null }>();
 
-  const clabe = existingAgr?.clabe || contract?.clabe || '646180123456789012';
+  const clabe = existingAgr?.clabe || contract?.clabe || null;
   const isPaid = caseRow.status === 'paid' || existingAgr?.status === 'fulfilled';
 
   let originalAmountCents = caseRow.amount_cents;
@@ -284,7 +307,6 @@ export async function getDebtorPortalData(env: Env, id: string): Promise<DebtorP
     payableAmountCents = existingAgr.agreed_amount_cents;
     discountPct = existingAgr.discount_pct;
   } else if (caseRow.a2a_enabled && caseRow.a2a_max_discount_pct > 0) {
-    // Ofrecer liquidación con el descuento estándar autorizado por la entidad
     discountPct = Math.min(25, caseRow.a2a_max_discount_pct);
     payableAmountCents = Math.round(originalAmountCents * (1 - discountPct / 100));
   }
@@ -302,6 +324,30 @@ export async function getDebtorPortalData(env: Env, id: string): Promise<DebtorP
 
   const discountAmountCents = Math.max(0, originalAmountCents - payableAmountCents);
 
+  const financials: DebtorPortalFinancials = verified
+    ? {
+        originalAmountCents,
+        originalAmountFormatted: formatMXN(originalAmountCents),
+        discountPct,
+        discountAmountCents,
+        discountAmountFormatted: formatMXN(discountAmountCents),
+        payableAmountCents,
+        payableAmountFormatted: formatMXN(payableAmountCents),
+        installments: 1,
+        paymentReference: (agreementId || caseRow.id).replace(/^(cas_|agr_)/, 'REF-').toUpperCase(),
+      }
+    : {
+        originalAmountCents: 0,
+        originalAmountFormatted: null,
+        discountPct: 0,
+        discountAmountCents: 0,
+        discountAmountFormatted: null,
+        payableAmountCents: 0,
+        payableAmountFormatted: null,
+        installments: 0,
+        paymentReference: null,
+      };
+
   return {
     portalId: caseRow.id,
     caseId: caseRow.id,
@@ -315,20 +361,10 @@ export async function getDebtorPortalData(env: Env, id: string): Promise<DebtorP
     creditor: {
       razonSocial: caseRow.razon_social || 'Despacho de Cobranza Autorizado',
       condusefRegistro: caseRow.condusef_registro || 'CONDUSEF-REG-VALIDADO',
-      bankName: getBankNameFromClabe(clabe),
-      clabe,
+      bankName: verified ? getBankNameFromClabe(clabe) : null,
+      clabe: verified ? clabe : null,
     },
-    financials: {
-      originalAmountCents,
-      originalAmountFormatted: formatMXN(originalAmountCents),
-      discountPct,
-      discountAmountCents,
-      discountAmountFormatted: formatMXN(discountAmountCents),
-      payableAmountCents,
-      payableAmountFormatted: formatMXN(payableAmountCents),
-      installments: 1,
-      paymentReference: (agreementId || caseRow.id).replace(/^(cas_|agr_)/, 'REF-').toUpperCase(),
-    },
+    financials,
     expiresAt,
     isExpired,
     legalNotice:
@@ -337,31 +373,34 @@ export async function getDebtorPortalData(env: Env, id: string): Promise<DebtorP
 }
 
 /**
- * Registra el reporte de transferencia SPEI del deudor.
- * Actualiza el convenio a `payment_reported`, registra una promesa de pago con
- * certeza máxima (0.99) y genera un evento de auditoría.
+ * Registra el reporte de transferencia SPEI del deudor desde el portal.
+ *
+ * No toca las deudas ni cierra el caso: lo deja en `payment_reported` y
+ * registra el evento `pago.reportado_por_deudor`. Solo webhooks de Cobre /
+ * Conekta, POST /payments/reconcile o el operador marcan `paid`.
  */
 export async function confirmDebtorPayment(
   env: Env,
   id: string,
-  details: DebtorPaymentConfirmation
+  details: DebtorPaymentConfirmation,
+  opts?: { tenantId?: string }
 ): Promise<PaymentConfirmationResult> {
   const cleanId = id.trim();
   const timestamp = nowIso();
   const receiptFolio = `REC-${Date.now().toString(36).toUpperCase()}`;
+  const tenantId = opts?.tenantId ?? null;
 
   // 1. Identificar convenio o caso
   let caseId: string | null = null;
-  let tenantId: string | null = null;
   let clientId: string | null = null;
   let payableAmountCents = 0;
   let agreementId: string | null = null;
 
   if (cleanId.startsWith('agr_')) {
     const agr = await env.DB.prepare(
-      'SELECT id, tenant_id, case_id, client_id, agreed_amount_cents, status FROM a2a_agreements WHERE id = ?'
+      'SELECT id, tenant_id, case_id, client_id, agreed_amount_cents, status FROM a2a_agreements WHERE id = ? AND tenant_id = ?'
     )
-      .bind(cleanId)
+      .bind(cleanId, tenantId)
       .first<any>();
 
     if (!agr) {
@@ -370,7 +409,6 @@ export async function confirmDebtorPayment(
 
     agreementId = agr.id;
     caseId = agr.case_id;
-    tenantId = agr.tenant_id;
     clientId = agr.client_id;
     payableAmountCents = agr.agreed_amount_cents;
 
@@ -391,9 +429,9 @@ export async function confirmDebtorPayment(
       .run();
   } else {
     const cRow = await env.DB.prepare(
-      'SELECT id, tenant_id, client_id, amount_cents, status FROM cases WHERE id = ?'
+      'SELECT id, tenant_id, client_id, amount_cents, status FROM cases WHERE id = ? AND tenant_id = ?'
     )
-      .bind(cleanId)
+      .bind(cleanId, tenantId)
       .first<any>();
 
     if (!cRow) {
@@ -401,7 +439,6 @@ export async function confirmDebtorPayment(
     }
 
     caseId = cRow.id;
-    tenantId = cRow.tenant_id;
     clientId = cRow.client_id;
     payableAmountCents = cRow.amount_cents;
 
@@ -414,32 +451,19 @@ export async function confirmDebtorPayment(
         reportedAt: timestamp,
       };
     }
+
+    await env.DB.prepare(
+      "UPDATE cases SET status = 'payment_reported', pago_reportado_at = ?, intencion = 'paga', proxima_accion = 'Conciliar SPEI reportado por deudor en portal', updated_at = ? WHERE id = ? AND tenant_id = ?"
+    )
+      .bind(timestamp, timestamp, caseId, tenantId)
+      .run();
   }
 
-  // 2. Registrar promesa de pago formal y actualizar estado del caso
+  // 2. Evento de auditoría (no se registra promesa ni se tocan las deudas)
   if (!tenantId || !caseId || !clientId) {
     throw new Error('Información de caso o despacho incompleta');
   }
 
-  const tenantCtx = await resolveTenantContext(env, { tenantId });
-
-  await recordPromise(tenantCtx, {
-    tenantId,
-    caseId,
-    clientId,
-    amountCents: payableAmountCents,
-    promisedDate: timestamp.slice(0, 10),
-    confidence: 0.99,
-    source: 'portal_autoservicio_deudor',
-  });
-
-  await env.DB.prepare(
-    "UPDATE cases SET intencion = 'paga', proxima_accion = 'Conciliar SPEI reportado por deudor en portal', updated_at = ? WHERE tenant_id = ? AND id = ?"
-  )
-    .bind(timestamp, tenantId, caseId)
-    .run();
-
-  // 3. Registrar evento de auditoría
   await logEventForTenant(env, tenantId, 'debtor_portal_payment_reported', {
     caseId,
     clientId,
@@ -492,6 +516,14 @@ export async function confirmDebtorPayment(
     }
   }
 
+  logger.info('Pago SPEI reportado por el titular en Portal de Autoservicio', {
+    receiptFolio,
+    caseId,
+    tenantId,
+    trackingKey: details.trackingKey,
+    amountCents: payableAmountCents,
+  });
+
   return {
     success: true,
     status: 'payment_reported',
@@ -507,9 +539,10 @@ export async function confirmDebtorPayment(
  */
 export async function getDebtorLegalDocument(
   env: Env,
-  id: string
+  id: string,
+  opts?: { tenantId?: string; verified?: boolean }
 ): Promise<DebtorLegalDocument | null> {
-  const portalData = await getDebtorPortalData(env, id);
+  const portalData = await getDebtorPortalData(env, id, opts);
   if (!portalData) return null;
 
   const isFiniquito = portalData.status === 'fulfilled';

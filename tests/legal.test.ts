@@ -23,6 +23,8 @@ function ctx(overrides: Partial<ContextoLegal> = {}): ContextoLegal {
     maxContactos24h: 3,
     ventanaContacto: { inicio: 8, fin: 22 },
     toleranciaCents: 0,
+    zonaHoraria: 'America/Mexico_City',
+    perfil: 'cobranza',
     esRespuesta: false,
     ...overrides,
   };
@@ -33,7 +35,7 @@ function reglasDe(resultado: { violaciones: { reglaId: string }[] }): string[] {
 }
 
 describe('catálogo legal', () => {
-  it('contiene las 12 reglas del catálogo', () => {
+  it('contiene las 13 reglas del catálogo (incluye la regla 6.1 para canal de comunicación)', () => {
     const ids = catalogoReglas()
       .map((r) => r.id)
       .sort();
@@ -48,6 +50,7 @@ describe('catálogo legal', () => {
       '4.2',
       '4.4',
       '5.2',
+      '6.1',
       '8.1',
       '8.7',
     ]);

@@ -1,7 +1,7 @@
 import { redactMessage } from '../ai/agent';
-import { adapters, resolveChannels } from '../channels';
+import { resolveChannels } from '../channels';
 import { configLegal, assertTenantListoParaOperar } from '../legal/config';
-import { evaluarMensaje } from '../legal/motor';
+import { enviarConCumplimiento } from '../legal/despacho';
 import { IdempotencyKey, reserveOnceConLegado } from '../lib/idempotencia';
 import { TraceContext } from '../lib/logger';
 import { createTracer } from '../lib/logger';
@@ -12,13 +12,10 @@ import { getCase, readChannelState, updateCase, type ChannelState } from '../ser
 import { getClient } from '../services/clientes';
 import { getContractByClient } from '../services/contratos';
 import { listPendingDebts } from '../services/deudas';
-import { countContactos24h, countSentForCase, recordMessage } from '../services/mensajes';
-import { registrarViolaciones } from '../services/legalAudit';
-import { hasOpenPromise } from '../services/promesas';
 import { logEvent } from '../services/eventos';
 import { reintentarEnvioAlegra } from '../contabilidad/sendToAlegra';
+import { hasOpenPromise } from '../services/promesas';
 import { acquireClientLock, releaseClientLock } from '../durable/call-lock';
-import { mergeChannelCredentials } from '../tenancy/channels';
 import { resolveTenantContext } from '../tenancy/context';
 import type { TenantContext } from '../tenancy/types';
 
@@ -85,8 +82,31 @@ export async function processCase(
     return;
   }
 
-  if (['replied', 'promised', 'paid', 'human', 'failed'].includes(collectionCase.status)) {
+  // Casos terminales o bloqueados: no se envía.
+  if (['replied', 'promised', 'paid', 'failed'].includes(collectionCase.status)) {
     tracer.endSpan(log, { skipped: true, status: collectionCase.status });
+    return;
+  }
+
+  // Pausa por "ya pagó" reportado por el deudor: no se envía mientras dure la
+  // pausa (default 72 h). Transcurrida, el caso vuelve a 'human' y el
+  // operador decide si se retoma.
+  if (collectionCase.status === 'payment_reported') {
+    const pausaHoras = Number(process.env.PAUSA_PAGO_REPORTADO_H ?? 72);
+    const desde = collectionCase.pagoReportadoAt ? new Date(collectionCase.pagoReportadoAt).getTime() : 0;
+    const expirado = !desde || Date.now() - desde >= pausaHoras * 3600 * 1000;
+    if (!expirado) {
+      tracer.endSpan(log, { skipped: true, status: 'payment_reported' });
+      return;
+    }
+    await updateCase(ctx, collectionCase.id, { status: 'human' });
+    await logEvent(ctx, 'pago.pausa_terminada', {
+      caseId: collectionCase.id,
+      clientId: collectionCase.client_id,
+      payload: { desde: collectionCase.pagoReportadoAt ?? null },
+    });
+    // Continúa como caso humano: no se envía automáticamente.
+    tracer.endSpan(log, { skipped: true, status: 'human' });
     return;
   }
 
@@ -150,9 +170,6 @@ export async function processCase(
 
     const legal = configLegal(ctx);
     const contrato = await getContractByClient(ctx, client.id);
-    const contactos24h = await countContactos24h(ctx, client.id);
-    const logsReales = await countSentForCase(ctx, collectionCase.id);
-    const credenciales = mergeChannelCredentials(ctx.channels);
 
     for (const channel of channels) {
       const { log: channelLog } = tracer.startSpan(traceCtx, `send:${channel}`);
@@ -188,14 +205,12 @@ export async function processCase(
         condusef: legal.condusef,
       });
 
-      // ── Motor de cumplimiento: la ley como código ejecutable ──
-      const veredicto = evaluarMensaje({
-        ahora: new Date(),
+      // ── Motor de cumplimiento y envío únicos: src/legal/despacho.ts ──
+      const resultado = await enviarConCumplimiento(ctx, {
         canal: channel,
         mensaje: drafted.body,
         asunto: drafted.subject,
-        nombreLegal: legal.nombreLegal,
-        condusef: legal.condusef,
+        destinatario: destination,
         clienteId: client.id,
         clienteNombre: client.name,
         telefono: client.phone,
@@ -203,28 +218,16 @@ export async function processCase(
         montoCents: amountCents,
         contrato,
         fechaVencimiento: dueDate,
-        contactos24h,
-        logsReales,
-        logsCrm: state.attempts ?? 0,
-        dominiosPermitidos: legal.dominiosPermitidos,
-        maxContactos24h: legal.maxContactos24h,
-        ventanaContacto: { inicio: legal.horaInicio, fin: legal.horaFin },
-        toleranciaCents: legal.montoToleranciaCents,
-        zonaHoraria: ctx.config.tz,
         caseId: collectionCase.id,
         esRespuesta: false,
+        perfil: 'cobranza',
+        idempotencyKey: dedupeKey,
       });
 
-      if (veredicto.violaciones.length > 0) {
-        await registrarViolaciones(ctx, veredicto.violaciones, {
-          caseId: collectionCase.id,
-          clientId: client.id,
-          canal: channel,
-        });
-      }
+      const veredicto = resultado.veredicto;
 
-      if (!veredicto.permitido) {
-        // Fail-closed: no se lauda el mensaje por otro canal, el caso va a humano.
+      if (!resultado.enviado) {
+        // Fail-closed: no se reintenta por otro canal, el caso va a humano.
         await ctx.env.KV.delete(dedupeKey);
         state[channel] = `bloqueado:${veredicto.bloqueadoPor}`;
         await updateCase(ctx, collectionCase.id, {
@@ -249,33 +252,7 @@ export async function processCase(
         return;
       }
 
-      const result = await adapters[channel].send(ctx.env, {
-        to: destination,
-        body: veredicto.mensaje,
-        subject: drafted.subject,
-        caseId: collectionCase.id,
-        clientId: client.id,
-        idempotencyKey: dedupeKey,
-        credentials: credenciales,
-        dryRun: ctx.config.dryRun,
-        meta: { source: 'cobranza', ai: drafted.source },
-      });
-
-      await recordMessage(ctx, {
-        caseId: collectionCase.id,
-        clientId: client.id,
-        channel,
-        direction: 'outbound',
-        providerId: result.providerId ?? null,
-        body: veredicto.mensaje,
-        status: result.ok ? 'sent' : 'failed',
-        error: result.error ?? null,
-        meta: {
-          ai: drafted.source,
-          band: collectionCase.score_band,
-          legal: veredicto.violaciones.map((v) => `${v.reglaId}:${v.accion}`).join(','),
-        },
-      });
+      const result = resultado.sendResult!;
 
       if (result.ok) {
         state[channel] = 'sent';

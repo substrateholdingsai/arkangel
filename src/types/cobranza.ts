@@ -3,7 +3,7 @@
 export type Channel = 'whatsapp' | 'sms' | 'email';
 
 export type CaseStatus =
-  'ready' | 'sending' | 'sent' | 'replied' | 'promised' | 'paid' | 'failed' | 'human';
+  'ready' | 'sending' | 'sent' | 'replied' | 'promised' | 'paid' | 'failed' | 'human' | 'payment_reported';
 
 export type MessageStatus =
   'queued' | 'sent' | 'delivered' | 'read' | 'promise_made' | 'failed' | 'received';
@@ -14,6 +14,7 @@ export type Intent =
   | 'rechaza'
   | 'pide_factura'
   | 'pide_info'
+  | 'numero_equivocado'
   | 'no_responde'
   | 'molesto'
   | 'otro';
@@ -64,6 +65,8 @@ export interface CollectionCase {
   source: string;
   created_at: string;
   updated_at: string;
+  /** Marca cuándo el deudor reportó "ya pagó" (para la pausa de envíos 72 h). */
+  pagoReportadoAt?: string | null;
 }
 
 export interface MessageRow {

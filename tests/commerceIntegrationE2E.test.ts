@@ -59,9 +59,7 @@ describe('Ark Commerce ↔ Arkangel E2E Integration Bridge', () => {
       ALLOW_PLAINTEXT_CHANNEL_CREDENTIALS: 'true',
       DB: {
         prepare: (sql: string) => {
-          return {
-            bind: (...args: any[]) => {
-              return {
+          const exec = (args: any[]) => ({
                 first: async <T>() => {
                   if (sql.includes('FROM tenants WHERE id = ?')) {
                     const [tid] = args;
@@ -73,8 +71,12 @@ describe('Ark Commerce ↔ Arkangel E2E Integration Bridge', () => {
                     const found = store.tenants.find((t) => t.slug === slug);
                     return (found ?? null) as T;
                   }
-                  if (sql.includes('FROM comm_suppressions')) {
-                    return null as T;
+                  if (sql.includes('FROM comm_consents')) {
+                    return {
+                      opt_in_at: '2026-01-01T00:00:00Z',
+                      opt_in_source: 'ecommerce_order',
+                      revoked_at: null,
+                    } as T;
                   }
                   return null as T;
                 },
@@ -96,11 +98,10 @@ describe('Ark Commerce ↔ Arkangel E2E Integration Bridge', () => {
                   if (sql.includes('INSERT INTO comm_envios')) {
                     store.comm_envios.push(args);
                   }
-                  return { success: true };
+              return { success: true };
                 },
-              };
-            },
-          };
+              });
+              return { ...exec([]), bind: (...args: any[]) => exec(args) };
         },
       },
     } as unknown as Env;

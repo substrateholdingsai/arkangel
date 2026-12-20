@@ -44,11 +44,16 @@ export interface ContratoLegal {
   updated_at: string;
 }
 
+export type PerfilLegal = 'cobranza' | 'comunicacion';
+
 export interface ContextoLegal {
   ahora: Date;
-  canal: 'whatsapp' | 'sms' | 'email';
+  canal: 'whatsapp' | 'sms' | 'email' | 'voz';
   mensaje: string;
   asunto?: string;
+
+  // Perfil del envío: determina qué reglas del catálogo aplican.
+  perfil: PerfilLegal;
 
   // Identidad del emisor (regla 1.1)
   nombreLegal: string;
@@ -60,13 +65,13 @@ export interface ContextoLegal {
   telefono?: string | null;
   email?: string | null;
 
-  // Montos y vencimiento (reglas 2.3, 4.2 y 8.1)
+  // Montos y vencimiento (reglas 2.3, 4.2 y 8.1 — solo perfil cobranza)
   montoCents: number;
   contrato?: ContratoLegal | null;
   /** Fecha de vencimiento (`YYYY-MM-DD`). Permite bloquear cobro anticipado (Día T-1). */
   fechaVencimiento?: string | null;
 
-  // Presión y trazabilidad (reglas 2.3 y 8.7)
+  // Presión y trazabilidad (reglas 2.3 y 8.7 — solo perfil cobranza)
   contactos24h: number;
   logsReales: number;
   logsCrm: number;

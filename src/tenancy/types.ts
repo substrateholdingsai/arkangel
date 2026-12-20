@@ -83,6 +83,10 @@ export interface Tenant {
   comm_max_por_semana?: number;
   /** Alcance de una baja recibida por un canal compartido. */
   comm_optout_scope?: 'marca' | 'organizacion';
+
+  // ── Asistente de voz Telnyx AI ──
+  /** 1 = el tenant activó explícitamente el modo telnyx_ai (apagado por defecto). */
+  telnyx_ai_enabled?: number;
 }
 
 /** Nivel del tenant: plataforma, organización (cámara/despacho) o socio. */

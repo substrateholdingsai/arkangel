@@ -20,6 +20,7 @@ interface CaseRow {
   source: string;
   created_at: string;
   updated_at: string;
+  pago_reportado_at: string | null;
 }
 
 function toCase(row: CaseRow): CollectionCase {
@@ -39,6 +40,7 @@ function toCase(row: CaseRow): CollectionCase {
     source: row.source,
     created_at: row.created_at,
     updated_at: row.updated_at,
+    pagoReportadoAt: row.pago_reportado_at ?? null,
   };
 }
 
@@ -132,6 +134,7 @@ export interface CasePatch {
   scoreBand?: ScoreBand;
   amountCents?: number;
   channelState?: Record<string, unknown>;
+  pagoReportadoAt?: string | null;
 }
 
 export async function updateCase(ctx: TenantContext, id: string, patch: CasePatch): Promise<void> {
@@ -157,6 +160,10 @@ export async function updateCase(ctx: TenantContext, id: string, patch: CasePatc
   if (patch.channelState) {
     sets.push('channel_state = ?');
     binds.push(JSON.stringify(patch.channelState));
+  }
+  if (patch.pagoReportadoAt !== undefined) {
+    sets.push('pago_reportado_at = ?');
+    binds.push(patch.pagoReportadoAt);
   }
 
   if (sets.length === 0) return;

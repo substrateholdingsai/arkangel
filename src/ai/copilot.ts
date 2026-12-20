@@ -260,6 +260,7 @@ export async function askCopilot(
         zonaHoraria: ctx.config.tz,
         caseId: c.id,
         esRespuesta: true,
+        perfil: 'cobranza',
       });
 
       suggestedDraft = veredicto.permitido ? veredicto.mensaje : candidateDraft;

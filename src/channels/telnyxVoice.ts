@@ -6,8 +6,11 @@ import { normalizePhone } from '../lib/phone';
 import { findClientByContact, findOpenCase } from '../services/clientes';
 import { logEvent } from '../services/eventos';
 import { recordMessage } from '../services/mensajes';
+import { registrarViolaciones } from '../services/legalAudit';
 import { recordPromise } from '../services/promesas';
 import { updateCase } from '../services/casos';
+import { configLegal } from '../legal/config';
+import { evaluarMensaje } from '../legal/motor';
 import { resolveTenantContext } from '../tenancy/context';
 import { liberarCanalTroncal, reportarSaturacionTroncal } from '../durable/trunk-governor';
 import type { Env } from '../types/env';
@@ -585,11 +588,14 @@ export interface CreateAssistantConfig {
   voice?: string;
   razonSocial?: string;
   condusef?: string;
+  /** Si el tenant configura un descuento máximo, se anuncia; si no, nunca hay descuentos. */
+  maxDiscountPct?: number;
 }
 
 /**
  * Crea o aprovisiona el Asistente de Voz Legal de Arkangel en Telnyx.
  * Inyecta las directrices de la CONDUSEF, NOM-184 y política anti-amenazas.
+ * Falla si el tenant no provee razón social y REDECO (sin defaults inventados).
  */
 export async function createOrUpdateTelnyxAssistant(
   env: Env,
@@ -599,8 +605,20 @@ export async function createOrUpdateTelnyxAssistant(
   const voiceCfg = resolveVoiceConfig(env, override);
   if (!voiceCfg) return { ok: false, error: 'Telnyx no configurado' };
 
-  const razon = config?.razonSocial ?? 'Despacho Autorizado de Cobranza';
-  const condusef = config?.condusef ?? 'REDECO-CONDUSEF';
+  if (!config?.razonSocial) {
+    return { ok: false, error: 'razonSocial requerida para crear el asistente de voz' };
+  }
+  if (!config?.condusef) {
+    return { ok: false, error: 'condusef requerida para crear el asistente de voz' };
+  }
+
+  const razon = config.razonSocial;
+  const condusef = config.condusef;
+
+  const descuentoLine =
+    typeof config.maxDiscountPct === 'number' && config.maxDiscountPct > 0
+      ? `Puedes ofrecer descuento de hasta ${config.maxDiscountPct}% si paga en una sola exhibición.`
+      : 'No tienes autorizado ofrecer descuentos; nunca menciones porcentajes de quita ni "descuento de hasta 20%".';
 
   const defaultPrompt = `Eres el Agente de Voz de Inteligencia Artificial de ${razon} (Registro CONDUSEF: ${condusef}).
 Tu función es negociar el pago de deudas de forma empática, profesional, respetuosa y 100% legal.
@@ -610,7 +628,7 @@ REGLAS LEGALES INMUTABLES:
 2. VERIFICACIÓN DE IDENTIDAD: Antes de dar montos detallados o datos sensibles, confirma que estás hablando con el titular de la cuenta.
 3. CERO AMENAZAS: Tienes estrictamente prohibido usar lenguaje intimidatorio, hablar de embargo de bienes en la primera llamada, penas de prisión, o amenazar a familiares/referencias.
 4. HORARIOS Y RESPETO: Respetas la NOM-184. Si el deudor te pide no ser contactado ("No molestar" / DND), acepta su decisión pacíficamente y despídete con cortesía.
-5. NEGOCIACIÓN DE QUITAS Y PLAZOS: Puedes ofrecer planes de pago de hasta 3 quincenas o descuento de hasta 20% si paga en una sola exhibición.
+5. NEGOCIACIÓN DE QUITAS Y PLAZOS: Puedes ofrecer planes de pago de hasta 3 quincenas. ${descuentoLine}
 6. ESCALAMIENTO HUMANO: Si el deudor se molesta, exige hablar con un supervisor o una persona, o la conversación sale de tu alcance, ofrece transferirlo inmediatamente a un ejecutivo humano disponible.`;
 
   const body = {
@@ -869,22 +887,69 @@ export async function processTelnyxVoiceEvent(
         },
       });
 
-      if (
-        event.callControlId &&
-        (event.customHeaders?.['X-Mode'] === 'ai_assistant' ||
-          event.clientState?.includes('ai_assistant'))
-      ) {
-        const greeting =
-          ctx.tenantId === 'canaco_merida'
-            ? 'Hola, le habla María de CANACO SERVYTUR Mérida. Le llamo para saludarle en relación con la afiliación y registro SIEM de su comercio.'
-            : undefined;
+        if (
+          event.callControlId &&
+          (event.customHeaders?.['X-Mode'] === 'ai_assistant' ||
+            event.clientState?.includes('ai_assistant'))
+        ) {
+          const legal = configLegal(ctx);
+          const greetingRaw =
+            ctx.tenantId === 'canaco_merida'
+              ? 'Hola, le habla María de CANACO SERVYTUR Mérida. Le llamo para saludarle en relación con la afiliación y registro SIEM de su comercio.'
+              : undefined;
 
-        await startAIAssistant(env, event.callControlId, {
-          assistantId: override?.assistantId,
-          clientState: event.clientState,
-          ...(greeting ? { greeting } : {}),
-        }, override);
-      }
+          let greetingFinal: string | undefined;
+          if (greetingRaw) {
+            // El saludo institucional también pasa por el motor legal antes de mandarse.
+            const veredictoSaludo = evaluarMensaje({
+              ahora: new Date(),
+              canal: 'voz',
+              mensaje: greetingRaw,
+              nombreLegal: legal.nombreLegal,
+              condusef: legal.condusef,
+              clienteId: clientId ?? 'desconocido',
+              clienteNombre: '',
+              perfil: 'comunicacion',
+              montoCents: 0,
+              contactos24h: 0,
+              logsReales: 0,
+              logsCrm: 0,
+              dominiosPermitidos: legal.dominiosPermitidos,
+              maxContactos24h: legal.maxContactos24h,
+              ventanaContacto: { inicio: legal.horaInicio, fin: legal.horaFin },
+              toleranciaCents: legal.montoToleranciaCents,
+              zonaHoraria: ctx.config.tz,
+              caseId,
+              esRespuesta: false,
+            });
+
+            if (veredictoSaludo.violaciones.length > 0) {
+              await registrarViolaciones(ctx, veredictoSaludo.violaciones, {
+                caseId,
+                clientId,
+                canal: 'voz',
+              });
+            }
+
+            if (!veredictoSaludo.permitido) {
+              await logEvent(ctx, 'telnyx.saludo_bloqueado_legal', {
+                caseId,
+                clientId,
+                payload: { regla: veredictoSaludo.bloqueadoPor },
+              });
+              if (caseId) await updateCase(ctx, caseId, { status: 'human' });
+              greetingFinal = undefined; // fail-closed: saludo ilegal no se envía
+            } else {
+              greetingFinal = veredictoSaludo.mensaje;
+            }
+          }
+
+          await startAIAssistant(env, event.callControlId, {
+            assistantId: override?.assistantId,
+            clientState: event.clientState,
+            ...(greetingFinal ? { greeting: greetingFinal } : {}),
+          }, override);
+        }
 
       return { ok: true, actionTaken: 'answered_logged' };
     }
@@ -932,6 +997,49 @@ export async function processTelnyxVoiceEvent(
     case 'call.conversation.ended': {
       const summaryText = event.summary || event.transcript || '';
       if (summaryText && caseId) {
+        // Telnyx entrega la transcripción/resumen al terminar la llamada
+        // (event.call.conversation.ended trae transcript o summary). Se pasa
+        // por el motor legal y se registran las violaciones.
+        const legal = configLegal(ctx);
+        const veredictoTranscripcion = evaluarMensaje({
+          ahora: new Date(),
+          canal: 'voz',
+          mensaje: summaryText,
+          nombreLegal: legal.nombreLegal,
+          condusef: legal.condusef,
+          clienteId: clientId ?? `cli_${caseId}`,
+          clienteNombre: '',
+          perfil: 'comunicacion',
+          montoCents: 0,
+          contactos24h: 0,
+          logsReales: 0,
+          logsCrm: 0,
+          dominiosPermitidos: legal.dominiosPermitidos,
+          maxContactos24h: legal.maxContactos24h,
+          ventanaContacto: { inicio: legal.horaInicio, fin: legal.horaFin },
+          toleranciaCents: legal.montoToleranciaCents,
+          zonaHoraria: ctx.config.tz,
+          caseId,
+          esRespuesta: false,
+        });
+
+        if (veredictoTranscripcion.violaciones.length > 0) {
+          await registrarViolaciones(ctx, veredictoTranscripcion.violaciones, {
+            caseId,
+            clientId: clientId ?? `cli_${caseId}`,
+            canal: 'voz',
+          });
+        }
+
+        if (!veredictoTranscripcion.permitido) {
+          await logEvent(ctx, 'telnyx.transcripcion_bloqueada_legal', {
+            caseId,
+            clientId: clientId ?? `cli_${caseId}`,
+            payload: { regla: veredictoTranscripcion.bloqueadoPor },
+          });
+          await updateCase(ctx, caseId, { status: 'human' });
+        }
+
         await recordMessage(ctx, {
           caseId,
           clientId: clientId ?? `cli_${caseId}`,

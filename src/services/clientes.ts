@@ -185,27 +185,49 @@ export async function findClientByContact(
   ctx: TenantContext,
   contact: { phone?: string | null; email?: string | null }
 ): Promise<Client | null> {
+  const clients = await findClientsByContact(ctx, contact);
+  return clients[0] ?? null;
+}
+
+/** Busca todos los clientes que compartan el teléfono o el correo (canal entrante). */
+export async function findClientsByContact(
+  ctx: TenantContext,
+  contact: { phone?: string | null; email?: string | null }
+): Promise<Client[]> {
   const phone = normalizePhone(contact.phone);
+  const rows: ClientRow[] = [];
+  const seen = new Set<string>();
+
   if (phone) {
-    const row = await ctx.env.DB.prepare(
-      'SELECT * FROM clients WHERE tenant_id = ? AND phone = ? LIMIT 1'
+    const result = await ctx.env.DB.prepare(
+      'SELECT * FROM clients WHERE tenant_id = ? AND phone = ?'
     )
       .bind(ctx.tenantId, phone)
-      .first<ClientRow>();
-    if (row) return toClient(row);
+      .all<ClientRow>();
+    for (const row of result.results ?? []) {
+      if (!seen.has(row.id)) {
+        seen.add(row.id);
+        rows.push(row);
+      }
+    }
   }
 
   const email = contact.email?.trim();
   if (email) {
-    const row = await ctx.env.DB.prepare(
-      'SELECT * FROM clients WHERE tenant_id = ? AND email = ? LIMIT 1'
+    const result = await ctx.env.DB.prepare(
+      'SELECT * FROM clients WHERE tenant_id = ? AND email = ?'
     )
       .bind(ctx.tenantId, email)
-      .first<ClientRow>();
-    if (row) return toClient(row);
+      .all<ClientRow>();
+    for (const row of result.results ?? []) {
+      if (!seen.has(row.id)) {
+        seen.add(row.id);
+        rows.push(row);
+      }
+    }
   }
 
-  return null;
+  return rows.map(toClient);
 }
 
 /** Caso abierto (más reciente) de un cliente. */

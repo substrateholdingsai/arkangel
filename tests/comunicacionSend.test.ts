@@ -82,20 +82,25 @@ function createMockEnv(): { env: Env; store: MockStore } {
     ALLOW_PLAINTEXT_CHANNEL_CREDENTIALS: 'true',
     DB: {
       prepare: (sql: string) => {
-        return {
-          bind: (...args: any[]) => {
-            return {
+        const exec = (args: any[]) => ({
               first: async <T>() => {
                 if (sql.includes('FROM tenants WHERE id = ?')) {
                   const [tid] = args;
                   const found = store.tenants.find((t) => t.id === tid);
                   return (found ?? null) as T;
                 }
-                if (sql.includes('FROM tenants WHERE slug = ?')) {
-                  const [slug] = args;
-                  const found = store.tenants.find((t) => t.slug === slug);
-                  return (found ?? null) as T;
-                }
+            if (sql.includes('FROM tenants WHERE slug = ?')) {
+              const [slug] = args;
+              const found = store.tenants.find((t) => t.slug === slug);
+              return (found ?? null) as T;
+            }
+            if (sql.includes('FROM comm_consents')) {
+              return {
+                opt_in_at: '2026-01-01T00:00:00Z',
+                opt_in_source: 'ecommerce_order',
+                revoked_at: null,
+              } as T;
+            }
                 if (sql.includes('FROM comm_suppressions')) {
                   const [tid, contacto] = args;
                   const found = store.comm_suppressions.find(
@@ -140,21 +145,39 @@ function createMockEnv(): { env: Env; store: MockStore } {
                     evidence,
                   });
                 }
-                if (sql.includes('INSERT INTO comm_envios')) {
-                  const [
-                    id,
-                    tid,
-                    orgId,
-                    contacto,
-                    channel,
-                    templateId,
-                    proposito,
-                    status,
-                    motivo,
-                    providerId,
-                    createdAt,
-                    updatedAt,
-                  ] = args;
+            if (sql.includes('INSERT INTO comm_envios')) {
+              if (args.length === 10) {
+                // Exclusión legal (sin campaign_id ni provider_id)
+                const [id, tid, orgId, contacto, channel, templateId, categoria, motivo, createdAt, updatedAt] = args;
+                store.comm_envios.push({
+                  id,
+                  tenant_id: tid,
+                  org_tenant_id: orgId,
+                  contacto,
+                  channel,
+                  template_id: templateId,
+                  categoria,
+                  status: 'excluded',
+                  motivo,
+                  created_at: createdAt,
+                  updated_at: updatedAt,
+                });
+                return { success: true };
+              }
+              const [
+                id,
+                tid,
+                orgId,
+                contacto,
+                channel,
+                templateId,
+                proposito,
+                status,
+                motivo,
+                providerId,
+                createdAt,
+                updatedAt,
+              ] = args;
                   store.comm_envios.push({
                     id,
                     tenant_id: tid,
@@ -170,11 +193,10 @@ function createMockEnv(): { env: Env; store: MockStore } {
                     updated_at: updatedAt,
                   });
                 }
-                return { success: true };
-              },
-            };
-          },
-        };
+              return { success: true };
+            },
+          });
+        return { ...exec([]), bind: (...args: any[]) => exec(args) };
       },
     },
   } as unknown as Env;
@@ -301,5 +323,47 @@ describe('POST /comunicacion/send — Tubería Transaccional para Ark Commerce',
     const body = (await res.json()) as any;
     expect(body.ok).toBe(false);
     expect(body.motivo).toBe('suprimido');
+  });
+
+  it('bloquea texto de cobranza por canal de comunicación (422, regla 6.1) sin llamar al proveedor', async () => {
+    const { env, store } = createMockEnv();
+    const app = new Hono<{ Bindings: Env; Variables: AuthVars }>();
+    app.route('/', comunicacion);
+
+    const payload = {
+      tenant_id: 'temozonia',
+      channel: 'whatsapp',
+      to: '+529991234567',
+      proposito: 'transaccional',
+      tipo: 'order_confirmation',
+      order_id: 'ORD-8814',
+      body: 'Hola Carlos, te recordamos que tienes un saldo pendiente de $8,450.00 por pagar.',
+      dry_run: true,
+    };
+
+    const res = await app.request(
+      '/comunicacion/send',
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: 'Bearer secret_admin_token_123',
+          'X-Tenant-Id': 'temozonia',
+        },
+        body: JSON.stringify(payload),
+      },
+      env
+    );
+
+    expect(res.status).toBe(422);
+    const body = (await res.json()) as any;
+    expect(body.ok).toBe(false);
+    expect(body.motivo).toBe('legal_6.1');
+    expect(body.regla).toBe('6.1');
+
+    // Bitácora de exclusión con motivo legal
+    expect(store.comm_envios.length).toBe(1);
+    expect(store.comm_envios[0].status).toBe('excluded');
+    expect(store.comm_envios[0].motivo).toBe('legal_6.1');
   });
 });

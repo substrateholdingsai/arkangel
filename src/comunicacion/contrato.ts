@@ -8,6 +8,7 @@ import { z } from 'zod';
 
 export const RecipientSchema = z.object({
   phone: z.string().min(8),
+  email: z.string().email().optional(),
   name: z.string().optional(),
   variables: z.record(z.string()).optional(),
   tz: z.string().optional(),

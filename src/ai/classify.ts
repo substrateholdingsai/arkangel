@@ -16,6 +16,7 @@ const INTENTS: Intent[] = [
   'rechaza',
   'pide_factura',
   'pide_info',
+  'numero_equivocado',
   'no_responde',
   'molesto',
   'otro',
@@ -91,6 +92,15 @@ const KEYWORDS: Record<Intent, string[]> = {
     'cuál es el monto',
     'que concepto',
   ],
+  numero_equivocado: [
+    'no soy yo',
+    'numero equivocado',
+    'número equivocado',
+    'no conozco a esa persona',
+    'no es esta persona',
+    'no es mi número',
+    'equivocado',
+  ],
   molesto: [
     'no me molesten',
     'no me llames',
@@ -134,6 +144,19 @@ export function heuristicClassify(inbound: string): Classification {
       requiereHumano: true,
       molesto: true,
       resumen: 'Cliente molesto: pide que le dejen de escribir.',
+    };
+  }
+
+  const equivocadoHits = hits('numero_equivocado');
+  if (equivocadoHits > 0) {
+    return {
+      intent: 'numero_equivocado',
+      confidence: 0.8,
+      montoPrometidoCents: null,
+      fechaPrometida: null,
+      requiereHumano: true,
+      molesto: false,
+      resumen: 'Numero equivocado: el cliente no es el titular.',
     };
   }
 

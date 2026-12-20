@@ -22,10 +22,13 @@ import {
   crearPipelineVoz,
   metricasVacias,
   type ClienteVoz,
+  type ContextoLegalVoz,
   type EventoVoz,
   type MetricasTurno,
   type PipelineVoz,
 } from '../orquestacion/voice';
+import { configLegal } from '../legal/config';
+import { resolveTenantContext } from '../tenancy/context';
 import type { Env } from '../types/env';
 
 /** Estados posibles de una llamada. */
@@ -314,6 +317,25 @@ export class CallSessionDO {
       sampled: true,
     });
 
+    // Identidad legal del tenant para el filtro del canal voz (apagado por
+    // default: SPIKE_VOZ_LEGAL_ENABLED === 'true').
+    let legalVoz: ContextoLegalVoz | undefined;
+    try {
+      const ctxLegal = await resolveTenantContext(this.env, { tenantId: estado.tenantId });
+      const cfg = configLegal(ctxLegal);
+      legalVoz = {
+        nombreLegal: cfg.nombreLegal,
+        condusef: cfg.condusef,
+        dominiosPermitidos: cfg.dominiosPermitidos,
+        maxContactos24h: cfg.maxContactos24h,
+        ventanaContacto: { inicio: cfg.horaInicio, fin: cfg.horaFin },
+        toleranciaCents: cfg.montoToleranciaCents,
+        tz: ctxLegal.config.tz,
+      };
+    } catch {
+      // El spike de voz no se detiene por el contexto de tenant.
+    }
+
     const emite = (evento: EventoVoz) => {
       try {
         client.send(JSON.stringify(evento));
@@ -328,9 +350,19 @@ export class CallSessionDO {
       tenantId: estado.tenantId,
       traceId: estado.traceId,
       cliente,
+      legal: legalVoz,
+      legalVozHabilitado:
+        (this.env as unknown as Record<string, string | undefined>).SPIKE_VOZ_LEGAL_ENABLED ===
+        'true',
       alEvento: (evento) => {
         if (evento.tipo === 'fin_turno') {
           void this.acumulaTurno(evento.metricas);
+        }
+        if (evento.tipo === 'escalado_humano') {
+          void log.warn('Escalamiento a humano por filtro legal de voz', {
+            callId: estado.callId,
+            motivo: evento.motivo,
+          });
         }
         emite(evento);
       },

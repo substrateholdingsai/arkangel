@@ -434,7 +434,7 @@ describe('Drawer del Operador y Softphone (/api/v1/cases/:id/*)', () => {
     );
     expect(res.status).toBe(200);
     expect(db.messages).toHaveLength(1);
-    expect(String(db.messages[0]?.meta)).toContain('"human_operator":true');
+    expect(String(db.messages[0]?.meta)).toContain('"source":"despacho"');
   });
 
   it('POST /cases/:id/resolve registra promesa humana, cambia el estado a promised y promueve el mensaje saliente a promise_made', async () => {
@@ -529,7 +529,7 @@ describe('Drawer del Operador y Softphone (/api/v1/cases/:id/*)', () => {
     expect(body.d1.ok).toBe(true);
     expect(body.d1.clients_total).toBe(1);
     expect(body.legal_engine.ok).toBe(true);
-    expect(body.legal_engine.reglas_activas).toBe(12);
+    expect(body.legal_engine.reglas_activas).toBe(13);
     expect(body.legal_engine.conductas_auditadas).toBe(48);
     expect(body.rate_limit.max_rpm).toBe(42);
   });

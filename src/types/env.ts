@@ -36,6 +36,8 @@ export interface Env {
   INTAKE_TOKEN: string;
   /** Clave maestra para cifrar las credenciales de canal en reposo (AES-GCM). */
   CHANNEL_CREDENTIALS_KEY: string;
+  /** Secreto para firmar enlaces y sesiones del portal de autoservicio del deudor. */
+  PORTAL_ENLACE_SECRET?: string;
   /** Cuando 'true' permite leer filas legacy aún en texto plano (transición). */
   ALLOW_PLAINTEXT_CHANNEL_CREDENTIALS?: string;
   GROK_BOT_TOKEN?: string;

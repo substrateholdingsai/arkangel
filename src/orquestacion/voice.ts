@@ -29,11 +29,26 @@ import {
   type RedactParams,
   type RedactVozParams,
 } from '../ai/agent';
+import { evaluarMensaje } from '../legal/motor';
+import type { ContextoLegal } from '../legal/tipos';
 import { createLoggerWithTrace } from '../lib/logger';
 import type { ScoreBand } from '../lib/score';
 import type { Env } from '../types/env';
 import { crearStt, type EventosStt, type SttLike } from '../voice/stt';
 import { crearTts, type TtsLike } from '../voice/tts';
+
+export const FRASE_SEGURA_VOZ =
+  'Lo sentimos, no puedo leer ese mensaje por este canal. Un asesor le contactará por escrito.';
+
+export interface ContextoLegalVoz {
+  nombreLegal: string;
+  condusef: string;
+  dominiosPermitidos: string[];
+  maxContactos24h: number;
+  ventanaContacto: { inicio: number; fin: number };
+  toleranciaCents: number;
+  tz: string;
+}
 
 /** Datos del deudor que necesita el LLM para redactar el aviso. */
 export interface ClienteVoz {
@@ -65,24 +80,6 @@ export interface MetricasTurno {
   barge_in_latency_ms: number | null;
 }
 
-/** Eventos que el pipeline emite hacia el Durable Object. */
-export type EventoVoz =
-  | { tipo: 'parcial'; texto: string; momentoMs: number }
-  | { tipo: 'final'; texto: string; momentoMs: number }
-  | { tipo: 'tts_chunk'; bytes: number }
-  | { tipo: 'barge_in'; momentoMs: number }
-  | { tipo: 'fin_turno'; metricas: MetricasTurno }
-  | { tipo: 'error'; mensaje: string };
-
-/** Fábrica de STT: recibe los eventos y devuelve el cliente (o `null`). */
-export type FabricaStt = (eventos: EventosStt) => SttLike | null;
-
-/** Fábrica de TTS: recibe el audio y el aviso del primer fragmento. */
-export type FabricaTts = (
-  alRecibir: (chunk: ArrayBuffer) => void,
-  onPrimerChunk: (momentoMs: number) => void
-) => TtsLike | null;
-
 export interface OpcionesPipeline {
   env: Env;
   callId: string;
@@ -99,7 +96,30 @@ export interface OpcionesPipeline {
   redactarStream?: (env: Env, params: RedactVozParams) => AsyncGenerator<string, void, unknown>;
   /** Reloj inyectable (milisegundos). */
   ahora?: () => number;
+  /** Identidad legal del tenant para el motor de cumplimiento (canal voz). */
+  legal?: ContextoLegalVoz;
+  /** Filtro legal del pipeline: apagado por defecto. */
+  legalVozHabilitado?: boolean;
 }
+
+/** Eventos que el pipeline emite hacia el Durable Object. */
+export type EventoVoz =
+  | { tipo: 'parcial'; texto: string; momentoMs: number }
+  | { tipo: 'final'; texto: string; momentoMs: number }
+  | { tipo: 'tts_chunk'; bytes: number }
+  | { tipo: 'barge_in'; momentoMs: number }
+  | { tipo: 'fin_turno'; metricas: MetricasTurno }
+  | { tipo: 'error'; mensaje: string }
+  | { tipo: 'escalado_humano'; motivo: string };
+
+/** Fábrica de STT: recibe los eventos y devuelve el cliente (o `null`). */
+export type FabricaStt = (eventos: EventosStt) => SttLike | null;
+
+/** Fábrica de TTS: recibe el audio y el aviso del primer fragmento. */
+export type FabricaTts = (
+  alRecibir: (chunk: ArrayBuffer) => void,
+  onPrimerChunk: (momentoMs: number) => void
+) => TtsLike | null;
 
 /** Contrato del pipeline: lo que el DO necesita saber. */
 export interface PipelineVoz {
@@ -196,6 +216,11 @@ export class PipelineVozImpl implements PipelineVoz {
    */
   private turnoDeLocucion: TurnoVoz | null = null;
 
+  /** Filtro legal del canal voz: apagado por defecto (flag `legalVozHabilitado`). */
+  private readonly legalVozHabilitado: boolean;
+  /** Datos de identidad legal del tenant (se resuelven fuera del pipeline). */
+  private readonly legal: ContextoLegalVoz | undefined;
+
   constructor(private readonly opciones: OpcionesPipeline) {
     this.ahora = opciones.ahora ?? (() => Date.now());
     this.log = createLoggerWithTrace('spike-voz', {
@@ -203,6 +228,8 @@ export class PipelineVozImpl implements PipelineVoz {
       spanId: 'spik-voz',
       sampled: true,
     });
+    this.legalVozHabilitado = opciones.legalVozHabilitado === true;
+    this.legal = opciones.legal;
 
     const eventos: EventosStt = {
       onParcial: (texto, momento) => this.onParcial(texto, momento),
@@ -238,6 +265,60 @@ export class PipelineVozImpl implements PipelineVoz {
    */
   async abrir(): Promise<void> {
     await this.stt?.abrir();
+  }
+
+  /**
+   * Dice un texto por TTS solo si pasa el filtro legal del canal voz.
+   *
+   * Devuelve `true` si se habló (el texto original o su versión saneada). Si el
+   * motor bloquea, dice una frase fija segura, emite `escalado_humano` y
+   * devuelve `false` para que el llamador sepa que se escaló.
+   */
+  async hablarConFiltro(texto: string): Promise<boolean> {
+    if (!this.legalVozHabilitado) {
+      await this.tts?.hablar(texto);
+      return true;
+    }
+    if (!this.tts) return true;
+
+    const ctx: ContextoLegal = {
+      ahora: new Date(),
+      canal: 'voz',
+      mensaje: texto,
+      perfil: 'cobranza',
+      nombreLegal: this.legal?.nombreLegal ?? '',
+      condusef: this.legal?.condusef ?? '',
+      clienteId: this.opciones.callId,
+      clienteNombre: this.opciones.cliente.nombre,
+      telefono: null,
+      email: null,
+      montoCents: this.opciones.cliente.montoCents,
+      fechaVencimiento: this.opciones.cliente.fechaVencimiento,
+      contrato: null,
+      contactos24h: 0,
+      logsReales: 0,
+      logsCrm: 0,
+      dominiosPermitidos: this.legal?.dominiosPermitidos ?? [],
+      maxContactos24h: this.legal?.maxContactos24h ?? 0,
+      ventanaContacto: this.legal?.ventanaContacto ?? { inicio: 0, fin: 0 },
+      toleranciaCents: this.legal?.toleranciaCents ?? 0,
+      zonaHoraria: this.legal?.tz ?? 'America/Mexico_City',
+      caseId: undefined,
+      esRespuesta: false,
+    };
+
+    const veredicto = evaluarMensaje(ctx);
+    if (!veredicto.permitido) {
+      this.opciones.alEvento({
+        tipo: 'escalado_humano',
+        motivo: `voz bloqueada por regla ${veredicto.bloqueadoPor}`,
+      });
+      await this.tts.hablar(FRASE_SEGURA_VOZ);
+      return false;
+    }
+
+    await this.tts.hablar(veredicto.mensaje);
+    return true;
   }
 
   /** Recibe audio PCM del navegador. */
@@ -342,7 +423,8 @@ export class PipelineVozImpl implements PipelineVoz {
                 this.enLocucion = true;
                 this.turnoDeLocucion = turno;
                 // No esperamos: lanzamos el TTS en background
-                void this.tts.hablar(primeraFrase);
+                const hablado = await this.hablarConFiltro(primeraFrase);
+                if (!hablado) break; // frase bloqueada: frase segura dicha y caso a humano
               }
             }
           }
@@ -395,12 +477,12 @@ export class PipelineVozImpl implements PipelineVoz {
     }
 
     if (!primeraFraseEnviada && this.tts && cuerpoCompleto) {
-      // Modo síncrono: enviamos todo el texto
+      // Modo síncrono: enviamos todo el texto tras el filtro legal
       const inicioTts = this.ahora();
       turno.locucionInicioMs = inicioTts;
       this.enLocucion = true;
       this.turnoDeLocucion = turno;
-      await this.tts.hablar(cuerpoCompleto);
+      await this.hablarConFiltro(cuerpoCompleto);
       this.enLocucion = false;
       this.turnoDeLocucion = null;
 

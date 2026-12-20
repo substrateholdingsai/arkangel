@@ -86,6 +86,30 @@ export const PATRONES_DESVIO_PAGO: RegExp[] = [
   /\bfuera\s+de\s+la\s+app\b/gi,
 ];
 
+/** Conducta nueva del canal de comunicación: contenido de cobranza fuera de su canal. */
+export const PATRONES_COBRANZA: RegExp[] = [
+  /\bsaldo\s+(?:pendiente|adeudado|total)\b/gi,
+  /\bsaldo\b/gi,
+  /\badeud(?:a|ado|ido)\b/gi,
+  /\badeudo\b/gi,
+  /\bvencid(?:o|a)\b/gi,
+  /\bvencimiento\b/gi,
+  /\bpago\s+pendiente\b/gi,
+  /\bpendiente\s+de\s+pago\b/gi,
+  /\bliquid(?:ar|ación|ar\s+tu\s+deuda)\b/gi,
+  /\bcobr(?:a|ar)\b/gi,
+  /\bcobranza\b/gi,
+  /\bdeuda\b/gi,
+  /\bdeben?\b/gi,
+  /\bmonto\s+a\s+pagar\b/gi,
+  /\bcuanto\s+debo\b/gi,
+  /\bcuánto\s+debo\b/gi,
+];
+
+export function contieneCobranza(texto: string): string | null {
+  return contieneAlguna(texto, PATRONES_COBRANZA);
+}
+
 export const URL_REGEX =
   /\b(?:(?:https?:\/\/|www\.)[^\s<>"']+|(?:bit\.ly|tinyurl\.com|t\.co|cutt\.ly|is\.gd|rebrand\.ly|shorturl\.at)\/[a-zA-Z0-9_-]+)/gi;
 

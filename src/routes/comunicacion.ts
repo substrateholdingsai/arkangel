@@ -21,17 +21,23 @@ import {
 } from '../services/comunicacion';
 import { evaluarEnvio } from '../comunicacion/motorMarketing';
 import { CATALOGO_REGLAS } from '../comunicacion/reglas';
+import { categoriaDe } from '../comunicacion/tipos';
 import type {
   CanalComunicacion,
   ContextoEnvio,
+  ModoEnvio,
   MotorComunicacion,
+  PlantillaComunicacion,
   Proposito,
 } from '../comunicacion/tipos';
 import { normalizePhone } from '../lib/phone';
 import { formatMXN } from '../lib/money';
 import { CampaignDispatchV1Schema, TransactionalDispatchV1Schema } from '../comunicacion/contrato';
-import { adapters } from '../channels/index';
-import { renderizarPlantilla, construirComponentesMeta } from '../comunicacion/plantillas';
+import type { ChannelName } from '../channels/types';
+import { enviarConCumplimiento } from '../legal/despacho';
+import { resolveTenantConfig } from '../tenancy/config';
+import type { TenantContext } from '../tenancy/types';
+import { renderizarPlantilla } from '../comunicacion/plantillas';
 import { logger } from '../lib/logger';
 import {
   consultarVigenciaRepep,
@@ -41,7 +47,6 @@ import {
   activarVersionRepep,
 } from '../services/repep';
 import { getTenantById, getTenantBySlug, listTenantChannels } from '../tenancy/repository';
-import { mergeChannelCredentials } from '../tenancy/channels';
 import type { Tenant } from '../tenancy/types';
 
 export const comunicacion = new Hono<{ Bindings: Env; Variables: AuthVars }>();
@@ -567,9 +572,7 @@ comunicacion.post('/comunicacion/send', async (c) => {
   const org = await resolverOrganizacion(env, tenant);
   const marca = tenant.nombre ?? tenant.razon_social ?? tenant.slug ?? tenant.id;
 
-  // Credenciales propias del tenant para el despacho de este mensaje.
   const canales = await listTenantChannels(env, tenant.id);
-  const credenciales = mergeChannelCredentials(canales);
 
   // Normalizar destinatario (si es teléfono o email)
   const isEmail = payload.channel === 'email' || payload.to.includes('@');
@@ -610,10 +613,10 @@ comunicacion.post('/comunicacion/send', async (c) => {
 
   // 3. Determinar el cuerpo del mensaje y componentes
   let mensajeTexto = payload.body ?? '';
-  let metaTemplateRef: any = undefined;
+  let plantilla: PlantillaComunicacion | null = null;
 
   if (payload.template_id) {
-    const plantilla = await obtenerPlantilla(env, payload.template_id, tenant.id, org.id);
+    plantilla = await obtenerPlantilla(env, payload.template_id, tenant.id, org.id);
     if (!plantilla) {
       return c.json({ error: 'template_not_found', template_id: payload.template_id }, 404);
     }
@@ -622,13 +625,6 @@ comunicacion.post('/comunicacion/send', async (c) => {
       return c.json({ error: 'template_render_error', details: render.error }, 400);
     }
     mensajeTexto = render.texto ?? plantilla.bodyPreview;
-    if (payload.channel === 'whatsapp' && plantilla.metaName) {
-      metaTemplateRef = {
-        name: plantilla.metaName,
-        lang: plantilla.lang,
-        components: construirComponentesMeta(plantilla, payload.variables ?? {}),
-      };
-    }
   }
 
   if (!mensajeTexto.trim()) {
@@ -647,25 +643,142 @@ comunicacion.post('/comunicacion/send', async (c) => {
     }
   }
 
-  // 4. Despacho por adaptador de canal
-  const adapter = adapters[payload.channel];
-  if (!adapter) {
-    return c.json({ error: 'unsupported_channel', channel: payload.channel }, 400);
-  }
+  // 4. Motor de comunicación: horario (modo campaña), cobranzaActiva y
+  //    consentimiento según propósito (fail-closed).
+  const ahora = new Date();
+  const now = ahora.toISOString();
+  const [consentimiento, cobranzaActiva] = await Promise.all([
+    obtenerHechoConsentimiento(
+      env,
+      tenant.id,
+      contactoFinal,
+      payload.channel,
+      categoriaDe(payload.proposito)
+    ),
+    tieneCobranzaActiva(env, tenant.id, contactoFinal),
+  ]);
+  const repepVigencia = await consultarVigenciaRepep(env);
+  const enRepep = repepVigencia.versionActiva
+    ? await estaEnRepep(env, contactoFinal, repepVigencia.versionActiva)
+    : false;
 
+  const plantillaEfectiva = payload.template_id ? plantilla : null;
+  const modo: ModoEnvio = plantillaEfectiva ? 'campana' : 'respuesta';
   const envioId = `tx_${Date.now()}_${Math.random().toString(36).substring(2, 9)}`;
 
-  const sendResult = await adapter.send(env, {
-    to: contactoFinal,
-    body: mensajeTexto,
-    campaignId: 'transactional',
-    dryRun: payload.dry_run,
-    template: metaTemplateRef,
-    credentials: credenciales,
+  const evalRes = evaluarEnvio({
+    motor: 'comunicacion',
+    modo,
+    canal: payload.channel,
+    proposito: payload.proposito,
+    marca,
+    contacto: contactoFinal,
+    ahora,
+    tzContacto: null,
+    ultimaRespuestaAt: ahora.toISOString(),
+    consentimiento,
+    suprimido: Boolean(suprimido),
+    repep: { listaVigente: repepVigencia.listaVigente, registrado: enRepep },
+    frecuencia: null,
+    plantilla: plantillaEfectiva,
+    variables: payload.variables ?? {},
+    textoLibre: modo === 'respuesta' ? mensajeTexto : undefined,
+    cobranzaActiva,
   });
 
-  // 5. Registrar en la bitácora comm_envios
-  const now = new Date().toISOString();
+  if (evalRes.decision !== 'enviar') {
+    const motivo = evalRes.motivos[0] ?? 'exclusion';
+    await env.DB.prepare(
+      `INSERT INTO comm_envios (
+        id, tenant_id, org_tenant_id, campaign_id, contacto, channel, template_id, categoria, status, motivo, created_at, updated_at
+      ) VALUES (?, ?, ?, 'transactional', ?, ?, ?, ?, 'excluded', ?, ?, ?)`
+    )
+      .bind(
+        envioId,
+        tenant.id,
+        org.id,
+        contactoFinal,
+        payload.channel,
+        payload.template_id ?? null,
+        payload.proposito,
+        `legal_${motivo}`,
+        now,
+        now
+      )
+      .run();
+    return c.json(
+      {
+        ok: false,
+        status: 'excluded',
+        motivo: `legal_${motivo}`,
+        regla: motivo,
+        error: `Envío excluido por Motor de Comunicación (${motivo})`,
+      },
+      422
+    );
+  }
+
+  const textoAFinal = (evalRes.textoRenderizado ?? mensajeTexto).trim() || mensajeTexto;
+
+  // 5. Despacho con cumplimiento legal: perfil 'comunicacion'.
+  //    El deudor nunca recibe contenido de cobranza por este canal (regla 6.1).
+  const despachoCtx = {
+    env,
+    tenantId: tenant.id,
+    tenant,
+    config: resolveTenantConfig(env, tenant),
+    channels: canales,
+    principal: auth.principal,
+  } as TenantContext;
+
+  const resultado = await enviarConCumplimiento(despachoCtx, {
+    canal: payload.channel as ChannelName,
+    mensaje: textoAFinal,
+    destinatario: contactoFinal,
+    clienteId: contactoFinal,
+    clienteNombre: contactoFinal,
+    telefono: isEmail ? null : contactoFinal,
+    email: isEmail ? contactoFinal : null,
+    montoCents: 0,
+    perfil: 'comunicacion',
+  });
+
+  if (!resultado.enviado) {
+    const regla = resultado.veredicto.bloqueadoPor ?? 'desconocida';
+    await env.DB.prepare(
+      `INSERT INTO comm_envios (
+        id, tenant_id, org_tenant_id, campaign_id, contacto, channel, template_id, categoria, status, motivo, created_at, updated_at
+      ) VALUES (?, ?, ?, 'transactional', ?, ?, ?, ?, 'excluded', ?, ?, ?)`
+    )
+      .bind(
+        envioId,
+        tenant.id,
+        org.id,
+        contactoFinal,
+        payload.channel,
+        payload.template_id ?? null,
+        payload.proposito,
+        `legal_${regla}`,
+        now,
+        now
+      )
+      .run();
+    return c.json(
+      {
+        ok: false,
+        status: 'excluded',
+        motivo: `legal_${regla}`,
+        regla,
+        error: `Bloqueado por Motor Legal (Regla ${regla})`,
+        violaciones: resultado.veredicto.violaciones,
+      },
+      422
+    );
+  }
+
+  const sendResult = resultado.sendResult!;
+
+  // 6. Registrar en la bitácora comm_envios
   await env.DB.prepare(
     `INSERT INTO comm_envios (
       id, tenant_id, org_tenant_id, campaign_id, contacto, channel, template_id, categoria, status, motivo, provider_id, created_at, updated_at

@@ -1,26 +1,21 @@
 import { classifyInbound, draftReply } from '../ai/agent';
-import { adapters } from '../channels';
 import type { InboundMessage } from '../channels/types';
 import { configLegal, assertTenantListoParaOperar } from '../legal/config';
-import { evaluarMensaje } from '../legal/motor';
+import { enviarConCumplimiento } from '../legal/despacho';
 import { IdempotencyKey, reserveOnceConLegado } from '../lib/idempotencia';
 import { logger } from '../lib/logger';
 import { normalizePhone } from '../lib/phone';
 import type { Env } from '../types/env';
-import { findClientByContact, findOpenCase, markDoNotDisturb } from '../services/clientes';
-import { getContractByClient } from '../services/contratos';
-import { listPendingDebts, markDebtStatus } from '../services/deudas';
+import { findClientsByContact, findOpenCase, markDoNotDisturb } from '../services/clientes';
+import { nowIso } from '../services/db';
 import { updateCase } from '../services/casos';
+import { listPendingDebts, markDebtStatus } from '../services/deudas';
 import {
   actualizarMetaMensaje,
-  countContactos24h,
-  countSentForCase,
   recordMessage,
 } from '../services/mensajes';
-import { registrarViolaciones } from '../services/legalAudit';
 import { recordPromise } from '../services/promesas';
 import { logEvent } from '../services/eventos';
-import { mergeChannelCredentials } from '../tenancy/channels';
 import { resolveTenantContext } from '../tenancy/context';
 import type { TenantContext } from '../tenancy/types';
 
@@ -49,17 +44,42 @@ export async function handleInbound(env: Env, inbound: InboundMessage): Promise<
   if (!isNew) return { handled: false, reason: 'duplicado' };
 
   const phone = normalizePhone(inbound.from);
-  const client = await findClientByContact(ctx, {
+  const clients = await findClientsByContact(ctx, {
     phone,
     email: inbound.channel === 'email' ? inbound.from : null,
   });
 
-  if (!client) {
+  if (clients.length === 0) {
     await logEvent(ctx, 'inbound.cliente_desconocido', {
       payload: { channel: inbound.channel, from: inbound.from },
     });
     return { handled: false, reason: 'cliente desconocido' };
   }
+
+  if (clients.length > 1) {
+    // Más de un cliente con el mismo contacto: no se responde automáticamente,
+    // el caso (si lo hay) pasa a humano para que un operador lo resuelva.
+    const openCase = await findOpenCase(ctx, clients[0]!.id);
+    if (openCase) {
+      await updateCase(ctx, openCase.id, { status: 'human' });
+      await logEvent(ctx, 'inbound.contacto_ambiguo', {
+        caseId: openCase.id,
+        clientId: clients[0]!.id,
+        payload: {
+          channel: inbound.channel,
+          from: inbound.from,
+          clientes: clients.map((c) => c.id),
+        },
+      });
+    }
+    return { handled: true, intent: 'contacto_ambiguo', replied: false };
+  }
+
+  const client = clients[0];
+  if (!client) {
+    return { handled: false, reason: 'cliente sin datos' };
+  }
+  const legal = configLegal(ctx);
 
   const openCase = await findOpenCase(ctx, client.id);
   const caseId = openCase?.id ?? `cas_${client.id}`;
@@ -115,17 +135,20 @@ export async function handleInbound(env: Env, inbound: InboundMessage): Promise<
 
   switch (classification.intent) {
     case 'paga': {
-      for (const debt of debts) await markDebtStatus(ctx, debt.id, 'paid');
-      await recordPromise(ctx, {
-        tenantId: ctx.tenantId,
+      // El deudor reporta que ya pagó: no se tocan las deudas, no se cierra el
+      // caso, no se registra promesa. El caso pasa a payment_reported, se
+      // registra el evento y se pausan los envíos salientes (default 72 h).
+      await logEvent(ctx, 'pago.reportado_por_deudor', {
         caseId,
         clientId: client.id,
-        amountCents,
-        promisedDate: new Date().toISOString().slice(0, 10),
-        confidence: classification.confidence,
-        source: classification.source,
+        payload: {
+          amountCents,
+          channel: inbound.channel,
+          source: 'inbound_ia',
+          intent: classification.intent,
+        },
       });
-      await updateCase(ctx, caseId, { status: 'paid' });
+      await updateCase(ctx, caseId, { status: 'payment_reported', pagoReportadoAt: nowIso() });
       replied = await reply(
         env,
         ctx,
@@ -133,9 +156,9 @@ export async function handleInbound(env: Env, inbound: InboundMessage): Promise<
         client.id,
         caseId,
         client.name,
-        amountCents,
-        dueDate,
-        classification.intent
+        classification.intent,
+        legal.nombreLegal,
+        legal.condusef
       );
       break;
     }
@@ -160,9 +183,9 @@ export async function handleInbound(env: Env, inbound: InboundMessage): Promise<
         client.id,
         caseId,
         client.name,
-        amountCents,
-        dueDate,
-        classification.intent
+        classification.intent,
+        legal.nombreLegal,
+        legal.condusef
       );
       break;
     }
@@ -177,10 +200,23 @@ export async function handleInbound(env: Env, inbound: InboundMessage): Promise<
         client.id,
         caseId,
         client.name,
-        amountCents,
-        dueDate,
-        classification.intent
+        classification.intent,
+        legal.nombreLegal,
+        legal.condusef
       );
+      break;
+    }
+
+    case 'numero_equivocado': {
+      // No se revela nada del caso ni de la deuda. El contacto se marca como no
+      // válido para este cliente (se paran los envíos) y el caso pasa a humano.
+      await markDoNotDisturb(ctx, client.id, true);
+      await updateCase(ctx, caseId, { status: 'human' });
+      await logEvent(ctx, 'inbound.numero_equivocado', {
+        caseId,
+        clientId: client.id,
+        payload: { channel: inbound.channel, from: inbound.from },
+      });
       break;
     }
 
@@ -195,9 +231,9 @@ export async function handleInbound(env: Env, inbound: InboundMessage): Promise<
         client.id,
         caseId,
         client.name,
-        amountCents,
-        dueDate,
-        classification.intent
+        classification.intent,
+        legal.nombreLegal,
+        legal.condusef
       );
       break;
     }
@@ -211,9 +247,9 @@ export async function handleInbound(env: Env, inbound: InboundMessage): Promise<
           client.id,
           caseId,
           client.name,
-          amountCents,
-          dueDate,
-          classification.intent
+          classification.intent,
+          legal.nombreLegal,
+          legal.condusef
         );
       } else {
         await updateCase(ctx, caseId, { status: 'human' });
@@ -231,9 +267,9 @@ async function reply(
   clientId: string,
   caseId: string,
   clientName: string,
-  amountCents: number,
-  dueDate: string,
-  intent: string
+  intent: string,
+  nombreLegal?: string,
+  condusef?: string
 ): Promise<boolean> {
   try {
     // Fail-closed: tenant en modo db sin identidad legal no puede operar
@@ -241,57 +277,41 @@ async function reply(
 
     const body = await draftReply(env, {
       clientName,
-      amountCents,
-      dueDate,
       channel: inbound.channel,
       intent,
       inbound: inbound.body,
+      nombreLegal,
+      condusef,
     });
 
+    // Bug Telnyx: `inbound.to` es el número del tenant, no el del deudor. El
+    // destino de la respuesta es siempre el remitente (normalizado); para
+    // email, la dirección From.
     const destination =
-      inbound.channel === 'email' ? inbound.from : (inbound.to ?? normalizePhone(inbound.from));
+      inbound.channel === 'email' ? inbound.from : normalizePhone(inbound.from);
     if (!destination) return false;
 
-    // ── Motor de cumplimiento también sobre la respuesta automática ──
     const legal = configLegal(ctx);
-    const contrato = await getContractByClient(ctx, clientId);
-    const contactos24h = await countContactos24h(ctx, clientId);
-    const logsReales = await countSentForCase(ctx, caseId);
 
-    const veredicto = evaluarMensaje({
-      ahora: new Date(),
+    // ── Motor de cumplimiento también sobre la respuesta automática ──
+    const resultado = await enviarConCumplimiento(ctx, {
       canal: inbound.channel,
       mensaje: body,
-      nombreLegal: legal.nombreLegal,
-      condusef: legal.condusef,
+      asunto: 'Re: tu mensaje',
+      destinatario: destination,
       clienteId: clientId,
       clienteNombre: clientName,
-      telefono: inbound.from,
+      telefono: inbound.channel === 'email' ? null : inbound.from,
       email: inbound.channel === 'email' ? inbound.from : null,
-      montoCents: amountCents,
-      contrato,
-      contactos24h,
-      logsReales,
-      logsCrm: logsReales,
-      dominiosPermitidos: legal.dominiosPermitidos,
-      maxContactos24h: legal.maxContactos24h,
-      ventanaContacto: { inicio: legal.horaInicio, fin: legal.horaFin },
-      toleranciaCents: legal.montoToleranciaCents,
-      zonaHoraria: ctx.config.tz,
-      caseId,
+      montoCents: 0,
       esRespuesta: true,
       respuestaExenta: !legal.horarioEnRespuestas,
+      perfil: 'cobranza',
     });
 
-    if (veredicto.violaciones.length > 0) {
-      await registrarViolaciones(ctx, veredicto.violaciones, {
-        caseId,
-        clientId,
-        canal: inbound.channel,
-      });
-    }
+    const veredicto = resultado.veredicto;
 
-    if (!veredicto.permitido) {
+    if (!resultado.enviado) {
       logger.warn('Respuesta automática bloqueada por el motor legal', {
         regla: veredicto.bloqueadoPor,
         caseId,
@@ -304,35 +324,8 @@ async function reply(
       return false;
     }
 
-    const result = await adapters[inbound.channel].send(env, {
-      to: destination,
-      body: veredicto.mensaje,
-      subject: 'Re: tu mensaje',
-      caseId,
-      clientId,
-      credentials: mergeChannelCredentials(ctx.channels),
-      dryRun: ctx.config.dryRun,
-      meta: { reply: true },
-    });
-
-    await recordMessage(ctx, {
-      caseId,
-      clientId,
-      channel: inbound.channel,
-      direction: 'outbound',
-      providerId: result.providerId ?? null,
-      body: veredicto.mensaje,
-      status: result.ok ? 'sent' : 'failed',
-      error: result.error ?? null,
-      meta: {
-        auto_reply: true,
-        intent,
-        legal: veredicto.violaciones.map((v) => `${v.reglaId}:${v.accion}`).join(','),
-      },
-    });
-
-    logger.info('Respuesta enviada', { channel: inbound.channel, intent, ok: result.ok });
-    return result.ok;
+    logger.info('Respuesta enviada', { channel: inbound.channel, intent, ok: resultado.sendResult?.ok });
+    return resultado.sendResult?.ok ?? false;
   } catch (error) {
     logger.error('Falló la respuesta automática', {
       error: error instanceof Error ? error.message : String(error),

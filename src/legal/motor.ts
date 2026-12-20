@@ -1,6 +1,6 @@
 import { logger } from '../lib/logger';
 import { REGLAS } from './reglas';
-import type { AccionLegal, ContextoLegal, ResultadoLegal, Violacion } from './tipos';
+import type { AccionLegal, ContextoLegal, PerfilLegal, ResultadoLegal, Violacion } from './tipos';
 
 function aViolacion(
   regla: {
@@ -48,7 +48,11 @@ export function evaluarMensaje(ctx: ContextoLegal): ResultadoLegal {
   // Se evalúan TODAS las reglas reparables contra el texto original para que la
   // bitácora registre cada conducta detectada, aunque una sola reparación
   // (por ejemplo, borrar la frase completa) elimine varias a la vez.
-  const reparables = REGLAS.filter((r) => r.accion === 'SANITIZE');
+  const perfil: PerfilLegal = ctx.perfil ?? 'cobranza';
+  const aplicable = (regla: (typeof REGLAS)[number]): boolean =>
+    !regla.perfiles || regla.perfiles.includes(perfil);
+
+  const reparables = REGLAS.filter((r) => r.accion === 'SANITIZE' && aplicable(r));
   const detectadas = reparables
     .map((regla) => ({ regla, detalle: regla.evaluar({ ...ctx, mensaje }) }))
     .filter(
@@ -80,7 +84,7 @@ export function evaluarMensaje(ctx: ContextoLegal): ResultadoLegal {
   }
 
   // ── Fase 4: reglas no reparables sobre el mensaje final ──
-  for (const regla of REGLAS.filter((r) => r.accion !== 'SANITIZE')) {
+  for (const regla of REGLAS.filter((r) => r.accion !== 'SANITIZE' && aplicable(r))) {
     const detalle = regla.evaluar({ ...ctx, mensaje });
     if (!detalle) continue;
     violaciones.push(aViolacion(regla, regla.accion, detalle, mensaje));
@@ -125,4 +129,23 @@ export function catalogoReglas(): ResumenRegla[] {
     castigo: regla.castigo,
     accion: regla.accion,
   }));
+}
+
+/** Reglas aplicables a un perfil, en orden de catálogo. */
+export function reglasPorPerfil(perfil: PerfilLegal): ResumenRegla[] {
+  return catalogoReglas().filter((regla) => {
+    const fuente = REGLAS.find((r) => r.id === regla.id)!;
+    return !fuente.perfiles || fuente.perfiles.includes(perfil);
+  });
+}
+
+/**
+ * Tabla de qué regla aplica a qué perfil. Cada regla figura bajo los perfiles
+ * en los que se evalúa; una regla sin `perfiles` aplica a ambos.
+ */
+export function reporteReglasPorPerfil(): Record<PerfilLegal, ResumenRegla[]> {
+  return {
+    cobranza: reglasPorPerfil('cobranza'),
+    comunicacion: reglasPorPerfil('comunicacion'),
+  };
 }

@@ -16,13 +16,13 @@ import {
 } from '../services/comunicacion';
 import { evaluarEnvio } from '../comunicacion/motorMarketing';
 import { normalizePhone } from '../lib/phone';
+import { platformPrincipal } from '../auth/principal';
 import { getTenantById } from '../tenancy/repository';
 import { resolverOrganizacion, canalesEfectivos } from '../tenancy/jerarquia';
-import { mergeChannelCredentials } from '../tenancy/channels';
-import { sendWhatsApp } from '../channels/whatsapp';
-import { sendTelnyxSms } from '../channels/telnyx';
-import { sendResendEmail } from '../channels/resend';
-import { construirComponentesMeta } from '../comunicacion/plantillas';
+import { resolveTenantConfig } from '../tenancy/config';
+import { enviarConCumplimiento, type IntentoEnvio } from '../legal/despacho';
+import type { ChannelName } from '../channels/types';
+import type { TenantContext } from '../tenancy/types';
 import { consultarVigenciaRepep, estaEnRepep } from '../services/repep';
 
 export interface CampaignState {
@@ -120,7 +120,6 @@ export class CampaignRunnerDO {
     if (!plantilla) return;
 
     const canales = await canalesEfectivos(env, tenant, org);
-    const credentials = mergeChannelCredentials(canales);
 
     const maxWeeklyPolicy = tenant.comm_max_por_semana ?? 2;
     const maxWeekly = payload.frequency_cap
@@ -128,6 +127,17 @@ export class CampaignRunnerDO {
       : maxWeeklyPolicy;
 
     const ahora = new Date();
+    const principal = platformPrincipal();
+    const config = resolveTenantConfig(env, tenant);
+    const despachoCtx: TenantContext = {
+      env,
+      tenantId: tenant.id,
+      tenant,
+      config,
+      channels: canales,
+      principal,
+    };
+
     const repepVigencia = await consultarVigenciaRepep(env);
 
     for (let i = this.state.cursor; i < payload.audience.length; i++) {
@@ -140,6 +150,29 @@ export class CampaignRunnerDO {
       if (!phone) {
         this.state.excluded++;
         this.state.cursor++;
+        continue;
+      }
+
+      if (payload.canal === 'email' && !item.email) {
+        this.state.excluded++;
+        this.state.cursor++;
+        await env.DB.prepare(
+          `INSERT OR REPLACE INTO comm_envios (
+            id, tenant_id, org_tenant_id, campaign_id, contacto, channel, template_id, categoria, status, motivo
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'excluded', ?)`
+        )
+          .bind(
+            `env_${payload.campaign_id}_${phone.replace(/\D/g, '')}`,
+            tenant.id,
+            org.id,
+            payload.campaign_id,
+            phone,
+            payload.canal,
+            plantilla.id,
+            plantilla.categoria,
+            'contacto_invalido'
+          )
+          .run();
         continue;
       }
 
@@ -221,60 +254,65 @@ export class CampaignRunnerDO {
           )
           .run();
       } else {
-        // Enviar efectivamente
+        // Enviar efectivamente a través del punto único de salida legal.
         await checkFrequencyCap(env, tenant.id, phone, maxWeekly, true);
+
+        const canal = payload.canal as ChannelName;
+        const destinatario = canal === 'email' ? item.email! : phone;
+        const intento: IntentoEnvio = {
+          canal,
+          mensaje: evalRes.textoRenderizado ?? plantilla.bodyPreview,
+          destinatario,
+          clienteId: destinatario,
+          clienteNombre: item.name ?? '',
+          telefono: canal === 'email' ? null : phone,
+          email: canal === 'email' ? item.email : null,
+          montoCents: 0,
+          perfil: 'comunicacion',
+        };
 
         let sendOk = false;
         let sendError: string | null = null;
         let providerId = `mock_${Date.now()}`;
         try {
-          if (payload.canal === 'whatsapp') {
-            const components = construirComponentesMeta(plantilla, vars);
-            const sendRes = await sendWhatsApp(env, {
-              to: phone,
-              body: evalRes.textoRenderizado ?? plantilla.bodyPreview,
-              campaignId: payload.campaign_id,
-              credentials,
-              template: {
-                name: plantilla.metaName || plantilla.id,
-                lang: plantilla.lang,
-                components,
-              },
-            });
-            if (sendRes.ok && sendRes.providerId) providerId = sendRes.providerId;
-            sendOk = sendRes.ok;
-            sendError = sendRes.error ?? null;
-          } else if (payload.canal === 'sms') {
-            const sendRes = await sendTelnyxSms(env, {
-              to: phone,
-              body: evalRes.textoRenderizado ?? plantilla.bodyPreview,
-              caseId: payload.campaign_id,
-              credentials,
-            });
-            if (sendRes.ok && sendRes.providerId) providerId = sendRes.providerId;
-            sendOk = sendRes.ok;
-            sendError = sendRes.error ?? null;
-          } else if (payload.canal === 'email') {
-            const sendRes = await sendResendEmail(env, {
-              to: phone,
-              body: evalRes.textoRenderizado ?? plantilla.bodyPreview,
-              subject: plantilla.subject ?? `Mensaje de ${marca}`,
-              caseId: payload.campaign_id,
-              credentials,
-            });
-            if (sendRes.ok && sendRes.providerId) providerId = sendRes.providerId;
-            sendOk = sendRes.ok;
-            sendError = sendRes.error ?? null;
-          } else {
+          const despacho = await enviarConCumplimiento(despachoCtx, intento);
+          const veredicto = despacho.veredicto;
+
+          if (!despacho.enviado) {
+            // Bloqueo legal: excluded con motivo legal_<regla>.
             sendOk = false;
-            sendError = `Canal ${payload.canal} sin adaptador de envío`;
+            sendError = `legal_${veredicto.bloqueadoPor ?? 'regla_desconocida'}`;
+          } else {
+            const res = despacho.sendResult!;
+            sendOk = res.ok;
+            sendError = res.error ?? null;
+            if (res.providerId) providerId = res.providerId;
           }
         } catch (error) {
           sendOk = false;
           sendError = error instanceof Error ? error.message : String(error);
         }
 
-        if (!sendOk) {
+        if (sendError === 'contacto_invalido' || (sendError ?? '').startsWith('legal_')) {
+          this.state.excluded++;
+          await env.DB.prepare(
+            `INSERT OR REPLACE INTO comm_envios (
+              id, tenant_id, org_tenant_id, campaign_id, contacto, channel, template_id, categoria, status, motivo
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'excluded', ?)`
+          )
+            .bind(
+              envioId,
+              tenant.id,
+              org.id,
+              payload.campaign_id,
+              phone,
+              payload.canal,
+              plantilla.id,
+              plantilla.categoria,
+              sendError ?? 'exclusion'
+            )
+            .run();
+        } else if (!sendOk) {
           this.state.failed++;
           await env.DB.prepare(
             `INSERT OR REPLACE INTO comm_envios (

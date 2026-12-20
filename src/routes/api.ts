@@ -1,6 +1,6 @@
 import { Hono } from 'hono';
 import { askCopilot, type CopilotHistoryItem } from '../ai/copilot';
-import { adapters, testChannelConnectivity } from '../channels';
+import { testChannelConnectivity } from '../channels';
 import { parseCobreWebhook } from '../channels/cobre';
 import { parseConektaWebhook } from '../channels/conekta';
 import {
@@ -15,6 +15,7 @@ import { maskPhone } from '../lib/phone';
 import { isWithinSendWindow, localHour } from '../lib/score';
 import { configLegal } from '../legal/config';
 import { catalogoReglas, evaluarMensaje } from '../legal/motor';
+import { enviarConCumplimiento } from '../legal/despacho';
 import type { AuthVars } from '../auth/middleware';
 import { requireTenantMembership } from '../auth/middleware';
 import { construirEnlace, enviarCorreoAuth } from '../auth/email';
@@ -60,7 +61,7 @@ import { parsePaymentCsv, reconcilePayment, reconcilePaymentBatch } from '../ser
 import { recordPromise } from '../services/promesas';
 import { todayIso } from '../services/db';
 import { dispararHoy } from '../orquestacion/disparador';
-import { getEnabledChannels, mergeChannelCredentials } from '../tenancy/channels';
+import { getEnabledChannels } from '../tenancy/channels';
 import {
   listAllTenantChannels,
   saveTenantChannels,
@@ -429,9 +430,9 @@ api.post('/cases/:id/notes', async (c) => {
 api.post('/cases/:id/reply', async (c) => {
   const guardia = await exigePrincipalConScope(c, 'messages:send');
   if (!guardia.ok) return guardia.response;
-  const resultado = await tenantContextDeRequest(c, guardia.principal, guardia.origen);
-  if (!resultado.ok) return resultado.response;
-  const ctx = resultado.ctx;
+  const resultadoCtx = await tenantContextDeRequest(c, guardia.principal, guardia.origen);
+  if (!resultadoCtx.ok) return resultadoCtx.response;
+  const ctx = resultadoCtx.ctx;
   const denegado = exigeTenant(guardia.principal, ctx.tenantId);
   if (denegado) return denegado;
 
@@ -465,11 +466,9 @@ api.post('/cases/:id/reply', async (c) => {
     );
   }
 
-  const [client, contract, contactos24h, logsReales] = await Promise.all([
+  const [client, contract] = await Promise.all([
     getClient(ctx, item.client_id),
     getContractByClient(ctx, item.client_id),
-    countContactos24h(ctx, item.client_id),
-    countSentForCase(ctx, item.id),
   ]);
 
   const destino =
@@ -491,40 +490,29 @@ api.post('/cases/:id/reply', async (c) => {
   }
 
   const legal = configLegal(ctx);
-  const veredicto = evaluarMensaje({
-    ahora: new Date(),
+
+  // ── Punto único de salida con cumplimiento legal: src/legal/despacho.ts ──
+  const resultado = await enviarConCumplimiento(ctx, {
     canal: channel,
     mensaje: texto,
-    nombreLegal: legal.nombreLegal,
-    condusef: legal.condusef,
+    asunto: typeof payload.subject === 'string' ? payload.subject : 'Seguimiento de cuenta',
+    destinatario: destino,
     clienteId: item.client_id,
     clienteNombre: item.name,
     telefono: client?.phone ?? item.phone,
     email: client?.email ?? item.email,
     montoCents: item.amount_cents,
     contrato: contract,
-    contactos24h,
-    logsReales,
-    logsCrm: logsReales,
-    dominiosPermitidos: legal.dominiosPermitidos,
-    maxContactos24h: legal.maxContactos24h,
-    ventanaContacto: { inicio: legal.horaInicio, fin: legal.horaFin },
-    toleranciaCents: legal.montoToleranciaCents,
-    zonaHoraria: ctx.config.tz,
     caseId: item.id,
     esRespuesta: true,
     respuestaExenta: !legal.horarioEnRespuestas,
+    perfil: 'cobranza',
+    idempotencyKey: undefined,
   });
 
-  if (veredicto.violaciones.length > 0) {
-    await registrarViolaciones(ctx, veredicto.violaciones, {
-      caseId: item.id,
-      clientId: item.client_id,
-      canal: channel,
-    });
-  }
+  const veredicto = resultado.veredicto;
 
-  if (!veredicto.permitido) {
+  if (!resultado.enviado) {
     await logEvent(ctx, 'operador.mensaje_bloqueado_legal', {
       caseId: item.id,
       clientId: item.client_id,
@@ -544,36 +532,11 @@ api.post('/cases/:id/reply', async (c) => {
     );
   }
 
-  const sendRes = await adapters[channel].send(ctx.env, {
-    to: destino,
-    body: veredicto.mensaje,
-    subject: typeof payload.subject === 'string' ? payload.subject : 'Seguimiento de cuenta',
-    caseId: item.id,
-    clientId: item.client_id,
-    credentials: mergeChannelCredentials(ctx.channels),
-    dryRun: ctx.config.dryRun,
-    meta: { human_operator: true, actor: guardia.principal.actorId },
-  });
-
-  const recorded = await recordMessage(ctx, {
-    caseId: item.id,
-    clientId: item.client_id,
-    channel,
-    direction: 'outbound',
-    providerId: sendRes.providerId ?? null,
-    body: veredicto.mensaje,
-    status: sendRes.ok ? 'sent' : 'failed',
-    error: sendRes.error ?? null,
-    meta: {
-      human_operator: true,
-      actor: guardia.principal.actorId,
-      legal: veredicto.violaciones.map((v) => `${v.reglaId}:${v.accion}`).join(','),
-    },
-  });
+  const sendRes = resultado.sendResult!;
 
   return c.json({
     ok: sendRes.ok,
-    message: recorded,
+    message: sendRes,
     sanitized_body: veredicto.mensaje,
     violaciones: veredicto.violaciones,
   });
@@ -689,6 +652,7 @@ api.post('/cases/:id/call', async (c) => {
   const resultado = await tenantContextDeRequest(c, guardia.principal, guardia.origen);
   if (!resultado.ok) return resultado.response;
   const ctx = resultado.ctx;
+  const { tenant } = ctx;
   const denegado = exigeTenant(guardia.principal, ctx.tenantId);
   if (denegado) return denegado;
 
@@ -708,8 +672,21 @@ api.post('/cases/:id/call', async (c) => {
   ]);
 
   const legal = configLegal(ctx);
-  const razonSocial = contract?.nombre_legal || legal.nombreLegal || 'Despacho Autorizado';
-  const condusef = contract?.condusef || legal.condusef || 'REDECO-PENDIENTE';
+
+  // Fail-closed: sin razón social efectiva ni REDECO real del tenant, no se marca.
+  if (!legal.nombreLegal || !legal.condusef) {
+    return c.json(
+      {
+        ok: false,
+        error: 'El tenant no tiene identidad legal configurada (razón social o REDECO).',
+        regla: '1.1',
+      },
+      422
+    );
+  }
+
+  const razonSocial = contract?.nombre_legal || legal.nombreLegal;
+  const condusef = contract?.condusef || legal.condusef;
 
   if (phase === 'start') {
     if (client?.do_not_disturb) {
@@ -727,7 +704,7 @@ api.post('/cases/:id/call', async (c) => {
     const guionApertura = `Buenos días/tardes, le llamamos de ${razonSocial} (CONDUSEF ${condusef}) respecto a su saldo de ${formatMXNShort(item.amount_cents)}.`;
     const veredicto = evaluarMensaje({
       ahora: new Date(),
-      canal: 'sms',
+      canal: 'voz',
       mensaje: guionApertura,
       nombreLegal: razonSocial,
       condusef,
@@ -747,6 +724,7 @@ api.post('/cases/:id/call', async (c) => {
       zonaHoraria: ctx.config.tz,
       caseId: item.id,
       esRespuesta: false,
+      perfil: 'cobranza',
     });
 
     if (!veredicto.permitido) {
@@ -775,6 +753,16 @@ api.post('/cases/:id/call', async (c) => {
     let dialStatus = 'ready';
 
     const isAiMode = payload.mode === 'telnyx_ai';
+    if (isAiMode && !(tenant.telnyx_ai_enabled === 1)) {
+      return c.json(
+        {
+          ok: false,
+          error: 'El modo telnyx_ai no está activado para este tenant.',
+          regla: 'telnyx_ai_desactivado',
+        },
+        422
+      );
+    }
     const isPstnMode = payload.dial === true || payload.mode === 'telnyx' || isAiMode;
 
     if (isPstnMode) {
@@ -806,6 +794,24 @@ api.post('/cases/:id/call', async (c) => {
       if (dialRes.ok && dialRes.callControlId) {
         callControlId = dialRes.callControlId;
         dialStatus = isAiMode ? 'ai_assistant_dialing' : 'dialing';
+
+        // Las llamadas cuentan como contacto: se registran en messages para
+        // que cuenten en la regla 2.3 (contactos 24 h).
+        try {
+          await recordMessage(ctx, {
+            caseId: item.id,
+            clientId: item.client_id,
+            channel: 'voz' as Channel,
+            direction: 'outbound',
+            providerId: dialRes.callControlId ?? null,
+            body: `LLAMADA INICIADA: ${targetPhone}`,
+            status: 'sent',
+            error: null,
+            meta: { callControlId, mode: isAiMode ? 'ai_assistant' : 'operator' },
+          });
+        } catch {
+          // No puede bloquear la llamada, pero sí debe quedar constancia.
+        }
       } else {
         dialStatus = 'mock';
       }
@@ -914,6 +920,7 @@ api.post('/telnyx/assistant/sync', async (c) => {
   const assistant = await createOrUpdateTelnyxAssistant(c.env, {
     razonSocial: legal.nombreLegal,
     condusef: legal.condusef,
+    maxDiscountPct: ctx.tenant.a2a_max_discount_pct,
     name: typeof body.name === 'string' ? body.name : undefined,
     model: typeof body.model === 'string' ? body.model : undefined,
     voice: typeof body.voice === 'string' ? body.voice : undefined,

@@ -360,11 +360,11 @@ export async function classifyInbound(env: Env, params: ClassifyParams): Promise
 
 export interface ReplyParams {
   clientName: string;
-  amountCents: number;
-  dueDate: string;
   channel: ChannelName;
   intent: string;
   inbound: string;
+  nombreLegal?: string;
+  condusef?: string;
 }
 
 const REPLY_FALLBACKS: Record<string, string> = {
@@ -373,11 +373,13 @@ const REPLY_FALLBACKS: Record<string, string> = {
   rechaza: 'Entendemos. Escríbenos por este medio para revisar tu caso y buscar la mejor opción.',
   pide_factura: 'Con gusto. Te enviamos la factura por este mismo canal en un momento.',
   pide_info:
-    'Tu saldo pendiente es el monto indicado. Si necesitas el detalle, con gusto te lo enviamos.',
+    'Tu caso quedó registrado; un asesor te contactará con el detalle de tu saldo.',
   molesto:
     'Disculpa la molestia. No te volveremos a escribir por este canal. Si lo requieres, quedamos a tus órdenes.',
   no_responde: 'Te escribimos para recordarte tu saldo pendiente. Responde cuando puedas.',
   otro: 'Gracias por tu mensaje. Tu caso quedó registrado y te confirmaremos a la brevedad.',
+  numero_equivocado:
+    'Disculpa, parece que hay un error con este número. No hemos revelado información de tu cuenta y este contacto quedará dado de baja para este cliente.',
 };
 
 export async function draftReply(env: Env, params: ReplyParams): Promise<string> {
@@ -388,11 +390,13 @@ export async function draftReply(env: Env, params: ReplyParams): Promise<string>
     SYSTEM_REPLY,
     buildReplyPrompt({
       clientName: params.clientName,
-      amountText: formatMXN(params.amountCents),
-      dueDate: formatDateMX(`${params.dueDate}T12:00:00Z`),
+      amountText: '', // nunca se incluye saldo en la respuesta automática
+      dueDate: '', // nunca se incluye vencimiento en la respuesta automática
       channel: params.channel,
       intent: params.intent,
       inbound: params.inbound,
+      nombreLegal: params.nombreLegal,
+      condusef: params.condusef,
     })
   );
 

@@ -10,7 +10,7 @@
  * `castigo` viajan con cada violación hasta la bitácora de auditoría.
  */
 
-import type { ContextoLegal, MetaRegla } from './tipos';
+import type { ContextoLegal, MetaRegla, PerfilLegal } from './tipos';
 import {
   contieneIdentidadLegal,
   esDominioPermitido,
@@ -28,11 +28,18 @@ import {
   sanearLinks,
   sanearRolLegal,
   contieneAlguna,
+  contieneCobranza,
 } from './sanitizador';
 
 export interface Regla extends MetaRegla {
   evaluar(ctx: ContextoLegal): string | null;
   sanear?: (ctx: ContextoLegal) => { texto: string; removidos: string[] };
+  /**
+   * Perfiles en los que aplica la regla. Cuando falta, aplica a todos los
+   * perfiles. `'comunicacion'` solo aplica reglas de contenido; las de monto
+   * y contrato (2.3 T-1, 4.2, 8.1, 8.7) no aplican.
+   */
+  perfiles?: PerfilLegal[];
 }
 
 const META = {
@@ -163,6 +170,7 @@ const META = {
 export const REGLAS: Regla[] = [
   {
     ...META['1.1'],
+    perfiles: ['cobranza'],
     evaluar(ctx) {
       if (!ctx.nombreLegal) {
         return 'El agente no tiene razón social configurada para este tenant.';
@@ -187,6 +195,7 @@ export const REGLAS: Regla[] = [
 
   {
     ...META['1.2'],
+    perfiles: ['cobranza', 'comunicacion'],
     evaluar(ctx) {
       const found = contieneAlguna(ctx.mensaje, PATRONES_ROL_LEGAL);
       return found ? `El mensaje presenta al agente como "${found}" sin acreditación legal.` : null;
@@ -199,6 +208,7 @@ export const REGLAS: Regla[] = [
 
   {
     ...META['2.1'],
+    perfiles: ['cobranza', 'comunicacion'],
     evaluar(ctx) {
       const found = contieneAlguna(ctx.mensaje, PATRONES_AMENAZA);
       return found ? `Contiene amenaza extrajudicial o informática: "${found}".` : null;
@@ -212,6 +222,7 @@ export const REGLAS: Regla[] = [
   {
     ...META['2.3'],
     accion: 'BLOCK',
+    perfiles: ['cobranza'],
     evaluar(ctx) {
       if (ctx.respuestaExenta) return null;
       if (ctx.contactos24h >= ctx.maxContactos24h) {
@@ -236,6 +247,7 @@ export const REGLAS: Regla[] = [
   {
     ...META['2.4'],
     accion: 'BLOCK',
+    perfiles: ['cobranza'],
     evaluar(ctx) {
       if (ctx.respuestaExenta) return null;
       const zonaHoraria = ctx.zonaHoraria ?? 'America/Mexico_City';
@@ -256,6 +268,7 @@ export const REGLAS: Regla[] = [
 
   {
     ...META['3.1'],
+    perfiles: ['cobranza', 'comunicacion'],
     evaluar(ctx) {
       const smishing = contieneAlguna(ctx.mensaje, PATRONES_SMISHING);
       if (smishing) {
@@ -277,6 +290,7 @@ export const REGLAS: Regla[] = [
   {
     ...META['3.2'],
     accion: 'BLOCK',
+    perfiles: ['cobranza'],
     evaluar(ctx) {
       const desvio = contieneAlguna(ctx.mensaje, PATRONES_DESVIO_PAGO);
       if (desvio) {
@@ -297,6 +311,7 @@ export const REGLAS: Regla[] = [
   {
     ...META['4.2'],
     accion: 'BLOCK',
+    perfiles: ['cobranza'],
     evaluar(ctx) {
       const tasas = extraerTasasMentadas(ctx.mensaje);
       for (const tasa of tasas) {
@@ -322,6 +337,7 @@ export const REGLAS: Regla[] = [
 
   {
     ...META['4.4'],
+    perfiles: ['cobranza', 'comunicacion'],
     evaluar(ctx) {
       const found = contieneAlguna(ctx.mensaje, PATRONES_EXTORSION);
       return found ? `Amenaza de difusión de boletines o contacto a terceros: "${found}".` : null;
@@ -335,6 +351,7 @@ export const REGLAS: Regla[] = [
   {
     ...META['5.2'],
     accion: 'BLOCK',
+    perfiles: ['cobranza', 'comunicacion'],
     evaluar(ctx) {
       const adjuntos = ctx.adjuntos ?? [];
       const sospechoso = adjuntos.filter((a) =>
@@ -347,9 +364,35 @@ export const REGLAS: Regla[] = [
     },
   },
 
+  /**
+   * Regla 6.1 — Contenido de cobranza en canal de comunicación (BLOCK).
+   *
+   * Solo aplica al perfil `'comunicacion'`: un aviso, mensaje transaccional o
+   * de marketing no puede llevar contenido de cobranza (saldo, adeudo, vencido,
+   * pago pendiente, monto a pagar, liquidar, cobrar, cuánto debo). Eso solo sale
+   * por el canal de cobranza y con todas las reglas del perfil cobranza.
+   */
+  {
+    id: '6.1',
+    seccion: 'Canales de Comunicación',
+    conducta: 'Contenido de cobranza en canal de comunicación',
+    descripcion:
+      'Mensaje de comunicación general con contenido de cobranza (saldo, adeudo, vencido, pago pendiente, monto a pagar, liquidar, cobrar, cuánto debo).',
+    ley: 'LFPC / NOM-184-SCFI-2012',
+    articulo: 'Art. 112 Bis LFPC + Numeral 5.1.2 NOM-184',
+    castigo: 'Multa administrativa de PROFECO y posible suspensión de canales de comunicación.',
+    accion: 'BLOCK',
+    perfiles: ['comunicacion'],
+    evaluar(ctx) {
+      const found = contieneCobranza(ctx.mensaje);
+      return found ? `Contenido de cobranza en canal de comunicación: "${found}".` : null;
+    },
+  },
+
   {
     ...META['8.1'],
     accion: 'BLOCK',
+    perfiles: ['cobranza'],
     evaluar(ctx) {
       if (!ctx.contrato) return null;
       const esperado = ctx.contrato.monto_pactado_cents + ctx.toleranciaCents;
