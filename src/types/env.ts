@@ -42,6 +42,11 @@ export interface Env {
   CHANNEL_CREDENTIALS_KEY: string;
   /** Secreto para firmar enlaces y sesiones del portal de autoservicio del deudor. */
   PORTAL_ENLACE_SECRET?: string;
+  /**
+   * Llave HMAC del token anti-CSRF del consentimiento OAuth. Opcional: si falta,
+   * se deriva de CHANNEL_CREDENTIALS_KEY con etiqueta de dominio.
+   */
+  OAUTH_CSRF_SECRET?: string;
 
   /** Verificador público NOM-151 (GET /api/v1/nom151/:folio y /:folio/document). Apagado por defecto. */
   NOM151_PUBLIC_VERIFY?: string;

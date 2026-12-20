@@ -1,3 +1,9 @@
+---
+name: arkangel-operador
+description: Guía del agente autorizado en el MCP de operador de Arkangel (cobranza CONDUSEF). Úsala antes de consultar casos, deudores o el motor legal. Sandbox primero, el motor legal decide y la escritura solo llega con aprobación humana.
+license: Propietaria (Arkangel)
+---
+
 # Skill del operador — Arkangel MCP (v1, solo lectura)
 
 **Versión:** 1.0.0  

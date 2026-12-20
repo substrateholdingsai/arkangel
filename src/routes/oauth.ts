@@ -11,7 +11,12 @@
  */
 
 import { Hono } from 'hono';
-import { validateSession, randomToken } from '../auth/native';
+import { validateSession } from '../auth/native';
+import {
+  firmarCsrfConsentimiento,
+  verificarCsrfConsentimiento,
+  idSesionDeCookie,
+} from '../auth/csrfConsentimiento';
 import { logEventForTenant } from '../services/eventos';
 import {
   getOAuthClient,
@@ -128,11 +133,6 @@ function leerSesionCookie(c: { req: { header: (name: string) => string | undefin
   return pair ? pair.slice('ark_session='.length) : null;
 }
 
-/** Genera un token anti-CSRF para el formulario de consentimiento. */
-function csrfToken(): string {
-  return randomToken();
-}
-
 oauth.get('/oauth/authorize', async (c) => {
   const token = leerSesionCookie(c);
   const sesion = token ? await validateSession(c.env, new Request('https://x/', { headers: { cookie: `ark_session=${token}` } })) : null;
@@ -179,7 +179,11 @@ oauth.get('/oauth/authorize', async (c) => {
     scopesOAuthPermitidos().includes(s as Scope)
   );
 
-  const csrf = csrfToken();
+  // Token anti-CSRF atado a esta sesión y a este cliente, con vencimiento corto.
+  const csrf = await firmarCsrfConsentimiento(c.env, await idSesionDeCookie(token!), clientId);
+  if (!csrf) {
+    return oauthError('server_error', 'El servidor no tiene secreto para proteger el consentimiento.', 500);
+  }
 
   const html = `
 <!DOCTYPE html>
@@ -246,10 +250,17 @@ oauth.post('/oauth/authorize', async (c) => {
   const csrfToken = String(body.csrf_token ?? '');
   const scopes: string[] = Array.isArray(body.scope) ? body.scope.map(String) : (body.scope ? [String(body.scope)] : []);
 
-  // CSRF: el token se genera en el servidor; sin estado de sesión no podemos
-  // comparar contra un valor previo, así que exigimos que esté presente.
-  if (!csrfToken) {
-    return oauthError('invalid_request', 'csrf_token requerido.', 400);
+  // CSRF: el token lo firmó GET /oauth/authorize para esta sesión y este
+  // client_id, y vence en minutos. Ausente, alterado, de otra sesión, de otro
+  // cliente o vencido → 400 sin tocar nada más.
+  const csrf = await verificarCsrfConsentimiento(
+    c.env,
+    csrfToken,
+    await idSesionDeCookie(token!),
+    clientId
+  );
+  if (!csrf.ok) {
+    return oauthError('invalid_request', `csrf_token inválido (${csrf.motivo}).`, 400);
   }
 
   if (codeChallengeMethod !== 'S256') {

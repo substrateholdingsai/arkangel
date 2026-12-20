@@ -1,6 +1,6 @@
 // Telnyx Voice API (Call Control v2) & WebRTC
 // Documentación: https://developers.telnyx.com/docs/voice/call-control
-import { fetchJson } from '../lib/http';
+import { fetchJson, type FetchJsonOptions, type JsonResponse } from '../lib/http';
 import { logger } from '../lib/logger';
 import { normalizePhone } from '../lib/phone';
 import { esSandbox } from '../lib/env';
@@ -99,6 +99,25 @@ export interface WebRTCCredentialsResult {
   sipPassword?: string;
   jwt?: string;
   error?: string;
+}
+
+/**
+ * Único punto de salida a la red de voz de Telnyx.
+ *
+ * Con ENVIRONMENT=sandbox ninguna función de voz hace red, pase lo que pase
+ * (aunque el tenant tenga dry_run = 0 y credenciales completas): se registra
+ * la acción y se responde como éxito sin datos del proveedor.
+ */
+async function redVoz<T>(
+  env: Env,
+  url: string,
+  options: FetchJsonOptions
+): Promise<JsonResponse<T>> {
+  if (esSandbox(env)) {
+    logger.info('SANDBOX: voz sin red', { accion: new URL(url).pathname });
+    return { ok: true, status: 200, data: null };
+  }
+  return fetchJson<T>(url, options);
 }
 
 /**
@@ -204,7 +223,7 @@ export async function dialCall(
   }
 
   const url = 'https://api.telnyx.com/v2/calls';
-  const response = await fetchJson<{
+  const response = await redVoz<{
     data?: {
       call_control_id?: string;
       call_leg_id?: string;
@@ -212,7 +231,7 @@ export async function dialCall(
       is_alive?: boolean;
     };
     errors?: Array<{ detail?: string; title?: string }>;
-  }>(url, {
+  }>(env, url, {
     method: 'POST',
     headers: {
       Authorization: `Bearer ${config.apiKey}`,
@@ -256,7 +275,7 @@ export async function answerCall(
   if (!config) return { ok: false, error: 'Telnyx no configurado' };
 
   const url = `https://api.telnyx.com/v2/calls/${encodeURIComponent(callControlId)}/actions/answer`;
-  const response = await fetchJson<{ errors?: Array<{ detail?: string }> }>(url, {
+  const response = await redVoz<{ errors?: Array<{ detail?: string }> }>(env, url, {
     method: 'POST',
     headers: {
       Authorization: `Bearer ${config.apiKey}`,
@@ -283,7 +302,7 @@ export async function hangupCall(
   if (!config) return { ok: false, error: 'Telnyx no configurado' };
 
   const url = `https://api.telnyx.com/v2/calls/${encodeURIComponent(callControlId)}/actions/hangup`;
-  const response = await fetchJson<{ errors?: Array<{ detail?: string }> }>(url, {
+  const response = await redVoz<{ errors?: Array<{ detail?: string }> }>(env, url, {
     method: 'POST',
     headers: {
       Authorization: `Bearer ${config.apiKey}`,
@@ -312,7 +331,7 @@ export async function transferCall(
   if (!config) return { ok: false, error: 'Telnyx no configurado' };
 
   const url = `https://api.telnyx.com/v2/calls/${encodeURIComponent(callControlId)}/actions/transfer`;
-  const response = await fetchJson<{ errors?: Array<{ detail?: string }> }>(url, {
+  const response = await redVoz<{ errors?: Array<{ detail?: string }> }>(env, url, {
     method: 'POST',
     headers: {
       Authorization: `Bearer ${config.apiKey}`,
@@ -350,7 +369,7 @@ export async function bridgeCall(
 
   // Si es un call_control_id activo, se realiza call.bridge directo entre legs
   const url = `https://api.telnyx.com/v2/calls/${encodeURIComponent(callControlId)}/actions/bridge`;
-  const response = await fetchJson<{ errors?: Array<{ detail?: string }> }>(url, {
+  const response = await redVoz<{ errors?: Array<{ detail?: string }> }>(env, url, {
     method: 'POST',
     headers: {
       Authorization: `Bearer ${config.apiKey}`,
@@ -385,7 +404,7 @@ export async function speakCall(
   if (!config) return { ok: false, error: 'Telnyx no configurado' };
 
   const url = `https://api.telnyx.com/v2/calls/${encodeURIComponent(callControlId)}/actions/speak`;
-  const response = await fetchJson<{ errors?: Array<{ detail?: string }> }>(url, {
+  const response = await redVoz<{ errors?: Array<{ detail?: string }> }>(env, url, {
     method: 'POST',
     headers: {
       Authorization: `Bearer ${config.apiKey}`,
@@ -416,7 +435,7 @@ export async function startRecording(
   if (!config) return { ok: false, error: 'Telnyx no configurado' };
 
   const url = `https://api.telnyx.com/v2/calls/${encodeURIComponent(callControlId)}/actions/record_start`;
-  const response = await fetchJson<{ errors?: Array<{ detail?: string }> }>(url, {
+  const response = await redVoz<{ errors?: Array<{ detail?: string }> }>(env, url, {
     method: 'POST',
     headers: {
       Authorization: `Bearer ${config.apiKey}`,
@@ -477,7 +496,7 @@ export async function startStreamingAudio(
   if (!config) return { ok: false, error: 'Telnyx no configurado' };
 
   const url = `https://api.telnyx.com/v2/calls/${encodeURIComponent(callControlId)}/actions/streaming_start`;
-  const response = await fetchJson<{ errors?: Array<{ detail?: string }> }>(url, {
+  const response = await redVoz<{ errors?: Array<{ detail?: string }> }>(env, url, {
     method: 'POST',
     headers: {
       Authorization: `Bearer ${config.apiKey}`,
@@ -509,14 +528,14 @@ export async function generateWebRTCCredentials(
   if (!config) return { ok: false, error: 'Telnyx no configurado' };
 
   const url = 'https://api.telnyx.com/v2/telephony_credentials';
-  const response = await fetchJson<{
+  const response = await redVoz<{
     data?: {
       id?: string;
       sip_username?: string;
       token?: string;
     };
     errors?: Array<{ detail?: string }>;
-  }>(url, {
+  }>(env, url, {
     method: 'POST',
     headers: {
       Authorization: `Bearer ${config.apiKey}`,
@@ -579,7 +598,7 @@ export async function startAIAssistant(
   }
 
   const url = `https://api.telnyx.com/v2/calls/${encodeURIComponent(callControlId)}/actions/ai_assistant_start`;
-  const response = await fetchJson<{ errors?: Array<{ detail?: string }> }>(url, {
+  const response = await redVoz<{ errors?: Array<{ detail?: string }> }>(env, url, {
     method: 'POST',
     headers: {
       Authorization: `Bearer ${config.apiKey}`,
@@ -655,10 +674,10 @@ REGLAS LEGALES INMUTABLES:
   };
 
   const url = 'https://api.telnyx.com/v2/ai/assistants';
-  const response = await fetchJson<{
+  const response = await redVoz<{
     data?: { id?: string };
     errors?: Array<{ detail?: string }>;
-  }>(url, {
+  }>(env, url, {
     method: 'POST',
     headers: {
       Authorization: `Bearer ${voiceCfg.apiKey}`,

@@ -26,8 +26,15 @@ import { configLegal } from '../legal/config';
 import { catalogoReglas } from '../legal/motor';
 import { logEventForTenant } from '../services/eventos';
 import { maskPhone } from '../lib/phone';
-import { readFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import {
+  SKILLS_EXTENSION,
+  SKILL_URI,
+  SKILL_URI_RESPALDO,
+  SKILL_PROMPT_NAME,
+  SKILL_TTL_MS,
+  skillTexto,
+  skillEntrada,
+} from '../mcp/skillOperador';
 import { nowIso } from '../services/db';
 import type { Env } from '../types/env';
 import type { AuthVars } from '../auth/middleware';
@@ -37,28 +44,6 @@ export const mcp = new Hono<{ Bindings: Env; Variables: AuthVars }>();
 
 const MCP_PROTOCOL_VERSION = '2026-07-28';
 
-const SKILL_URI = 'skill://arkangel/operador';
-const SKILL_PROMPT_NAME = 'operador-skill';
-
-/** Ruta del archivo versionado de la skill. */
-const SKILL_PATH = join(process.cwd(), 'src/mcp/skill-operador/SKILL.md');
-
-/** Lee el texto de la skill desde el archivo versionado en el repo. */
-async function skillTextoDesdeArchivo(): Promise<string> {
-  try {
-    return await readFile(SKILL_PATH, 'utf-8');
-  } catch {
-    return '# Skill del operador — Arkangel MCP (v1, solo lectura)\n\nArchivo de skill no disponible.';
-  }
-}
-
-let skillTextoCache: string | null = null;
-async function skillTexto(): Promise<string> {
-  if (skillTextoCache === null) {
-    skillTextoCache = await skillTextoDesdeArchivo();
-  }
-  return skillTextoCache;
-}
 
 /* ── Resolución del principal: OAuth 2.1 o llave de API ─────────────── */
 
@@ -249,20 +234,33 @@ mcp.post('/', async (c) => {
     throw error;
   }
 
-  /* ── initialize ── */
+  /* ── initialize / server/discover ── */
+  // La extensión de skills se declara en server/discover (revisión
+  // 2026-07-28); también va en initialize para clientes que solo llaman ése.
+  const capabilities = {
+    tools: {},
+    resources: {},
+    prompts: {},
+    extensions: { [SKILLS_EXTENSION]: {} },
+  };
+
+  if (method === 'server/discover') {
+    return jsonRpcResult(id, {
+      resultType: 'complete',
+      capabilities,
+      serverInfo: { name: 'arkangel-mcp-operador', version: '1.0.0' },
+    }, 200);
+  }
+
   if (method === 'initialize') {
     return jsonRpcResult(id, {
       protocolVersion: MCP_PROTOCOL_VERSION,
-      capabilities: {
-        tools: {},
-        resources: {},
-        prompts: {},
-      },
+      capabilities,
       serverInfo: { name: 'arkangel-mcp-operador', version: '1.0.0' },
       instructions:
         'MCP de operador de Arkangel, SOLO LECTURA. Las herramientas no contactan deudores ni cambian datos. ' +
         'Autenticación: token OAuth 2.1 (Authorization: Bearer) o llave de API de tenant (X-API-Key). ' +
-        'Usa el recurso/prompt "operador-skill" para la guía del agente: primero sandbox/dry_run, el motor legal decide, ' +
+        'Carga la skill arkangel-operador (skills/list) o, si tu cliente no soporta skills, el recurso/prompt "operador-skill" para la guía del agente: primero sandbox/dry_run, el motor legal decide, ' +
         'el agente propone y nunca ejecuta fuera del gate. La escritura llega en la Orden 5 con aprobación humana.',
     }, 200);
   }
@@ -342,13 +340,43 @@ mcp.post('/', async (c) => {
     }, 200);
   }
 
-  /* ── resources/list y prompts/list (skill de respaldo) ── */
+  /* ── Skills sobre MCP (io.modelcontextprotocol/skills) ── */
+
+  if (method === 'skills/list') {
+    return jsonRpcResult(id, {
+      resultType: 'complete',
+      skills: [await skillEntrada()],
+      ttlMs: SKILL_TTL_MS,
+      cacheScope: 'public',
+    }, 200);
+  }
+
+  if (method === 'skills/get') {
+    const uri = params?.uri;
+    if (uri !== SKILL_URI) {
+      return jsonRpcResponse(id, { error: { code: -32602, message: `No skill is served at ${uri}` } }, 200);
+    }
+    return jsonRpcResult(id, {
+      resultType: 'complete',
+      skill: await skillEntrada(),
+      ttlMs: SKILL_TTL_MS,
+      cacheScope: 'public',
+    }, 200);
+  }
+
+  /* ── resources/list y prompts/list (skill + respaldo) ── */
 
   if (method === 'resources/list') {
     return jsonRpcResult(id, {
       resources: [
         {
           uri: SKILL_URI,
+          name: 'arkangel-operador (SKILL.md)',
+          mimeType: 'text/markdown',
+          description: 'Skill del operador servida por la extensión io.modelcontextprotocol/skills.',
+        },
+        {
+          uri: SKILL_URI_RESPALDO,
           name: 'Skill del operador — Arkangel MCP',
           mimeType: 'text/markdown',
           description: 'Guía del agente autorizado: sandbox primero, motor legal al mando, escritura solo con aprobación humana (Orden 5).',
@@ -363,7 +391,7 @@ mcp.post('/', async (c) => {
         {
           name: SKILL_PROMPT_NAME,
           title: 'Skill del operador',
-          description: 'Mismo texto que el recurso skill://arkangel/operador, para clientes MCP que no soportan skills.',
+          description: `Mismo texto que la skill ${SKILL_URI}, para clientes MCP que no soportan skills.`,
         },
       ],
     }, 200);
@@ -371,9 +399,9 @@ mcp.post('/', async (c) => {
 
   if (method === 'resources/read') {
     const uri = params?.uri;
-    if (uri === SKILL_URI) {
+    if (uri === SKILL_URI || uri === SKILL_URI_RESPALDO) {
       return jsonRpcResult(id, {
-        contents: [{ uri: SKILL_URI, mimeType: 'text/markdown', text: await skillTexto() }],
+        contents: [{ uri, mimeType: 'text/markdown', text: skillTexto() }],
       }, 200);
     }
     return jsonRpcResponse(id, { error: { code: -32602, message: `Recurso no encontrado: ${uri}` } }, 400);
@@ -382,7 +410,7 @@ mcp.post('/', async (c) => {
   if (method === 'prompts/get') {
     const name = params?.name;
     if (name === SKILL_PROMPT_NAME) {
-      const texto = await skillTexto();
+      const texto = skillTexto();
       return jsonRpcResult(id, {
         description: texto.slice(0, 200),
         messages: [{ role: 'user', content: { type: 'text', text: texto } }],

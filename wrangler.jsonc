@@ -4,6 +4,8 @@
   "main": "src/index.ts",
   "compatibility_date": "2026-10-20",
   "compatibility_flags": ["nodejs_compat"],
+  // SKILL.md del MCP de operador se empaqueta como texto (src/mcp/skillOperador.ts).
+  "rules": [{ "type": "Text", "globs": ["**/*.md"], "fallthrough": true }],
   "assets": { "directory": "dist/frontend", "binding": "ASSETS" },
   "vars": {
     "ENVIRONMENT": "production",

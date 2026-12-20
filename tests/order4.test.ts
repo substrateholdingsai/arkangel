@@ -10,6 +10,8 @@ import { oauth } from '../src/routes/oauth';
 import { a2a } from '../src/routes/a2a';
 import { webhooksOut } from '../src/routes/webhooksOut';
 import { apiKeys } from '../src/routes/apiKeys';
+import { openapi, construirOpenApi } from '../src/routes/openapi';
+import { MONTAJES } from '../src/routes/montajes';
 import { normalizePhone, esNumeroDeDemo } from '../src/lib/phone';
 import { validarAuthorizationCode } from '../src/auth/oauth';
 import type { Env } from '../src/types/env';
@@ -168,7 +170,7 @@ function createApp() {
   app.route('/api/v1/keys', apiKeys);
   app.route('/api/v1/webhooks/endpoints', webhooksOut);
   app.route('/', oauth);
-  app.get('/api/v1/openapi.json', (c) => c.json({ openapi: '3.1.0', info: { title: 'test', version: '1.0.0' }, paths: {} }));
+  app.route('/', openapi);
   // Catch-all 404 JSON
   app.all('/api/*', (c) =>
     c.json({ error: { code: 'not_found', message: 'endpoint_no_existente' } }, 404)
@@ -490,14 +492,199 @@ describe('Orden 4 — webhook saliente firmado', () => {
 
 /* ───────────────────────────── 9. OpenAPI cobertura ───────────────────────────── */
 
+/**
+ * Rutas registradas que NO salen en la documentación pública, con su motivo.
+ * Formato "MÉTODO /ruta/{param}". Toda ruta aquí debe existir en los routers.
+ */
+const EXCLUIDAS_DE_OPENAPI: Record<string, string> = {
+  'POST /api/v1/admin/canales/credenciales/re-encriptar': 'admin de plataforma (rotación de llave de cifrado)',
+  'POST /spike/call': 'spike de voz experimental (404 salvo SPIKE_VOZ_ENABLED)',
+  'GET /spike/call/{id}/estado': 'spike de voz experimental',
+  'GET /spike/call/{id}/audio': 'spike de voz experimental',
+  'POST /spike/call/{id}/metricas': 'spike de voz experimental',
+  'GET /api/v1/openapi.json': 'el documento no se describe a sí mismo',
+};
+
+/** Rutas reales de los routers que monta src/index.ts, como "MÉTODO /ruta/{param}". */
+function rutasMontadas(): Set<string> {
+  const rutas = new Set<string>();
+  for (const { prefijo, router } of MONTAJES) {
+    for (const r of router.routes) {
+      // Middlewares (use) aparecen como ALL con comodín: no son endpoints.
+      if (r.method === 'ALL' && r.path.endsWith('*')) continue;
+      const base = prefijo === '/' ? '' : prefijo;
+      const sub = r.path === '/' ? '' : r.path;
+      const ruta = (base + sub || '/').replace(/:([A-Za-z0-9_]+)/g, '{$1}');
+      rutas.add(`${r.method.toUpperCase()} ${ruta}`);
+    }
+  }
+  return rutas;
+}
+
+function rutasDocumentadas(doc: any): Set<string> {
+  const rutas = new Set<string>();
+  for (const [ruta, ops] of Object.entries(doc.paths as Record<string, Record<string, unknown>>)) {
+    for (const metodo of Object.keys(ops)) rutas.add(`${metodo.toUpperCase()} ${ruta}`);
+  }
+  return rutas;
+}
+
 describe('Orden 4 — OpenAPI cobertura', () => {
-  it('/api/v1/openapi.json está servido', async () => {
+  it('/api/v1/openapi.json sirve el documento real', async () => {
     const app = createApp();
     const env = fakeEnv();
     const res = await fetchWithEnv(app, new Request('http://localhost/api/v1/openapi.json', { method: 'GET' }), env);
     expect(res.status).toBe(200);
     const body = (await res.json()) as any;
     expect(body.openapi).toBe('3.1.0');
-    expect(body.paths['/api/v1/openapi.json']).toBeUndefined(); // openapi.json no se documenta a sí misma
+    expect(body).toEqual(JSON.parse(JSON.stringify(construirOpenApi())));
+    expect(body.paths['/api/v1/openapi.json']).toBeUndefined();
+  });
+
+  it('la lista de montajes cubre las rutas clave de /api/v1 (sanidad del recorrido)', () => {
+    const montadas = rutasMontadas();
+    expect(montadas.size).toBeGreaterThan(100);
+    for (const clave of [
+      'GET /api/v1/cases/{id}',
+      'POST /api/v1/cases/{id}/reply',
+      'POST /api/v1/cases/{id}/call',
+      'GET /api/v1/clients/{id}',
+      'POST /api/v1/audit',
+      'POST /api/v1/classify',
+      'GET /api/v1/openapi.json',
+    ]) {
+      expect(montadas.has(clave), clave).toBe(true);
+    }
+  });
+
+  it('toda ruta montada está documentada o excluida explícitamente', async () => {
+    const app = createApp();
+    const res = await fetchWithEnv(app, new Request('http://localhost/api/v1/openapi.json'), fakeEnv());
+    const documentadas = rutasDocumentadas(await res.json());
+    const faltantes = [...rutasMontadas()].filter(
+      (r) => !documentadas.has(r) && !(r in EXCLUIDAS_DE_OPENAPI)
+    );
+    expect(faltantes).toEqual([]);
+  });
+
+  it('toda ruta documentada existe en los routers montados', async () => {
+    const app = createApp();
+    const res = await fetchWithEnv(app, new Request('http://localhost/api/v1/openapi.json'), fakeEnv());
+    const montadas = rutasMontadas();
+    const fantasma = [...rutasDocumentadas(await res.json())].filter((r) => !montadas.has(r));
+    expect(fantasma).toEqual([]);
+  });
+
+  it('las exclusiones existen y no están documentadas a la vez', async () => {
+    const montadas = rutasMontadas();
+    const documentadas = rutasDocumentadas(construirOpenApi());
+    for (const r of Object.keys(EXCLUIDAS_DE_OPENAPI)) {
+      expect(montadas.has(r), `excluida inexistente: ${r}`).toBe(true);
+      expect(documentadas.has(r), `excluida pero documentada: ${r}`).toBe(false);
+    }
+  });
+
+  it('cada operación declara seguridad, y las de operador su scope cuando la guardia lo exige', () => {
+    const doc = construirOpenApi() as any;
+    for (const [ruta, ops] of Object.entries(doc.paths as Record<string, Record<string, any>>)) {
+      for (const [metodo, op] of Object.entries(ops)) {
+        expect(Array.isArray(op.security), `${metodo} ${ruta}`).toBe(true);
+        expect(op.responses, `${metodo} ${ruta}`).toBeDefined();
+      }
+    }
+    expect(doc.paths['/api/v1/cases/{id}/reply'].post['x-required-scope']).toBe('messages:send');
+    expect(doc.paths['/api/v1/audit'].post['x-required-scope']).toBe('agent:audit');
+  });
+});
+
+/* ───────────────────────────── 10. Skill por Skills sobre MCP (4c punto 4) ───────────────────────────── */
+
+describe('Orden 4c — skill del operador por io.modelcontextprotocol/skills', () => {
+  const env = fakeEnv();
+
+  async function rpc(method: string, params?: unknown) {
+    const { createApiKey } = await import('../src/services/apiKeys');
+    const creada = await createApiKey(env, { tenantId: 't_default', nombre: 'Key skill', scopes: ['cases:read'], creada_por: 'script' });
+    const res = await fetchWithEnv(
+      createApp(),
+      new Request('http://localhost/api/v1/mcp', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-api-key': creada.key },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 7, method, ...(params ? { params } : {}) }),
+      }),
+      env
+    );
+    return { status: res.status, body: (await res.json()) as any };
+  }
+
+  it('server/discover e initialize declaran la extensión junto con resources', async () => {
+    for (const metodo of ['server/discover', 'initialize']) {
+      const { body } = await rpc(metodo);
+      expect(body.result.capabilities.resources).toEqual({});
+      expect(body.result.capabilities.extensions['io.modelcontextprotocol/skills']).toEqual({});
+    }
+  });
+
+  it('skills/list: entrada completa, digest y size del SKILL.md servido', async () => {
+    const { body } = await rpc('skills/list');
+    expect(body.result.resultType).toBe('complete');
+    expect(typeof body.result.ttlMs).toBe('number');
+    expect(body.result.cacheScope).toBe('public');
+    expect(body.result.skills).toHaveLength(1);
+    const skill = body.result.skills[0];
+    expect(skill.uri).toBe('skill://arkangel-operador/SKILL.md');
+    expect(skill.frontmatter.name).toBe('arkangel-operador');
+    expect(skill.frontmatter.description.length).toBeGreaterThan(20);
+
+    // El host verifica bytes y digest contra lo que lee con resources/read.
+    const leido = await rpc('resources/read', { uri: skill.uri });
+    const texto: string = leido.body.result.contents[0].text;
+    const bytes = new TextEncoder().encode(texto);
+    const hex = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)))
+      .map((b) => b.toString(16).padStart(2, '0'))
+      .join('');
+    expect(skill.resources).toEqual([{ uri: skill.uri, digest: `sha256:${hex}`, size: bytes.byteLength }]);
+    expect(leido.body.result.contents[0].mimeType).toBe('text/markdown');
+  });
+
+  it('frontmatter idéntico al YAML del archivo del repo, y el nombre coincide con la URI', async () => {
+    const { readFile } = await import('node:fs/promises');
+    const archivo = await readFile('src/mcp/skill-operador/SKILL.md', 'utf-8');
+    const yaml = /^---\n([\s\S]*?)\n---\n/.exec(archivo.replace(/\r\n/g, '\n'))![1]!;
+    const esperado = Object.fromEntries(
+      yaml.split('\n').filter(Boolean).map((l) => [l.slice(0, l.indexOf(':')), l.slice(l.indexOf(':') + 1).trim()])
+    );
+    const { body } = await rpc('skills/get', { uri: 'skill://arkangel-operador/SKILL.md' });
+    expect(body.result.resultType).toBe('complete');
+    expect(body.result.skill.frontmatter).toEqual(esperado);
+    // El contenido servido es el archivo del repo (empaquetado como texto, sin fs en el Worker).
+    const leido = await rpc('resources/read', { uri: 'skill://arkangel-operador/SKILL.md' });
+    expect(leido.body.result.contents[0].text).toBe(archivo);
+  });
+
+  it('skills/get de una skill desconocida → -32602', async () => {
+    const { body } = await rpc('skills/get', { uri: 'skill://otra/SKILL.md' });
+    expect(body.error.code).toBe(-32602);
+  });
+
+  it('respaldo: recurso skill://arkangel/operador y prompt operador-skill con el mismo texto', async () => {
+    const skill = await rpc('resources/read', { uri: 'skill://arkangel-operador/SKILL.md' });
+    const recurso = await rpc('resources/read', { uri: 'skill://arkangel/operador' });
+    const prompt = await rpc('prompts/get', { name: 'operador-skill' });
+    expect(recurso.body.result.contents[0].text).toBe(skill.body.result.contents[0].text);
+    expect(prompt.body.result.messages[0].content.text).toBe(skill.body.result.contents[0].text);
+  });
+
+  it('sin credencial, skills/list → 401', async () => {
+    const res = await fetchWithEnv(
+      createApp(),
+      new Request('http://localhost/api/v1/mcp', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'skills/list' }),
+      }),
+      env
+    );
+    expect(res.status).toBe(401);
   });
 });
