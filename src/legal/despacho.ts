@@ -9,7 +9,7 @@
  */
 
 import { adapters } from '../channels';
-import type { ChannelName, SendResult } from '../channels/types';
+import type { ChannelName, SendResult, WhatsAppTemplateRef } from '../channels/types';
 import {
   configLegal,
   assertTenantListoParaOperar,
@@ -22,7 +22,12 @@ import type {
   ResultadoLegal,
 } from './tipos';
 import { registrarViolaciones } from '../services/legalAudit';
-import { countContactos24h, countSentForCase, recordMessage } from '../services/mensajes';
+import {
+  countContactos24h,
+  countSentForCase,
+  recordMessage,
+} from '../services/mensajes';
+import type { MessageRow } from '../types/cobranza';
 import { logEvent } from '../services/eventos';
 import { mergeChannelCredentials } from '../tenancy/channels';
 import type { TenantContext } from '../tenancy/types';
@@ -44,12 +49,20 @@ export interface IntentoEnvio {
   perfil?: PerfilLegal;
   idempotencyKey?: string;
   caseId?: string;
+  /** Plantilla de WhatsApp (Meta). Se pasa al adapter para campañas de plantilla. */
+  template?: WhatsAppTemplateRef;
+  /** Si es true, no se envía realmente al proveedor (dry run). Gana el valor más restrictivo. */
+  dryRun?: boolean;
+  /** Contador de envíos propios del CRM para la regla 8.7. Lo pasa el consumidor. */
+  logsCrm?: number;
 }
 
 export interface DespachoResultado {
   veredicto: ResultadoLegal;
   enviado: boolean;
   sendResult: SendResult | null;
+  /** Fila registrada en messages (solo cuando hay caseId y no es dry run). */
+  message?: MessageRow | null;
 }
 
 /**
@@ -65,12 +78,13 @@ export async function enviarConCumplimiento(
   ctx: TenantContext,
   intento: IntentoEnvio
 ): Promise<DespachoResultado> {
-  // Fail-closed: el tenant debe tener identidad legal configurada antes de operar.
-  assertTenantListoParaOperar(ctx);
-
   const perfil: PerfilLegal = intento.perfil ?? 'cobranza';
   const legal = configLegal(ctx);
   const ahora = new Date();
+
+  // Fail-closed: el tenant debe tener identidad legal configurada antes de operar.
+  // En perfil 'comunicacion' solo se exige marca; en 'cobranza', marca + REDECO.
+  assertTenantListoParaOperar(ctx, perfil);
 
   const contexto: ContextoLegal = {
     ahora,
@@ -89,7 +103,6 @@ export async function enviarConCumplimiento(
     fechaVencimiento: intento.fechaVencimiento ?? null,
     contactos24h: 0,
     logsReales: 0,
-    logsCrm: 0,
     dominiosPermitidos: legal.dominiosPermitidos,
     maxContactos24h: legal.maxContactos24h,
     ventanaContacto: { inicio: legal.horaInicio, fin: legal.horaFin },
@@ -98,6 +111,7 @@ export async function enviarConCumplimiento(
     caseId: intento.caseId ?? null,
     esRespuesta: intento.esRespuesta ?? false,
     respuestaExenta: intento.respuestaExenta,
+    logsCrm: intento.logsCrm ?? 0,
   };
 
   if (intento.caseId) {
@@ -107,7 +121,7 @@ export async function enviarConCumplimiento(
     ]);
     contexto.contactos24h = contactos24h;
     contexto.logsReales = logsReales;
-    contexto.logsCrm = logsReales;
+    contexto.logsCrm = intento.logsCrm ?? logsReales;
   }
 
   const veredicto = evaluarMensaje(contexto);
@@ -139,40 +153,58 @@ export async function enviarConCumplimiento(
     return { veredicto, enviado: false, sendResult: null };
   }
 
+  const dryRun = intento.dryRun ?? ctx.config.dryRun;
   const credenciales = mergeChannelCredentials(ctx.channels);
-  const sendResult = await adapters[intento.canal].send(ctx.env, {
-    to: intento.destinatario,
-    body: veredicto.mensaje,
-    subject: intento.asunto,
-    caseId: contexto.caseId ?? undefined,
-    clientId: intento.clienteId,
-    idempotencyKey: intento.idempotencyKey,
-    credentials: credenciales,
-    dryRun: ctx.config.dryRun,
-    meta: {
-      source: 'despacho',
-      perfil,
-      legal: veredicto.violaciones.map((v) => `${v.reglaId}:${v.accion}`).join(','),
-    },
-  });
 
-  await recordMessage(ctx, {
-    caseId: contexto.caseId!,
-    clientId: intento.clienteId,
-    channel: intento.canal,
-    direction: 'outbound',
-    providerId: sendResult.providerId ?? null,
-    body: veredicto.mensaje,
-    status: sendResult.ok ? 'sent' : 'failed',
-    error: sendResult.error ?? null,
-    meta: {
-      source: 'despacho',
-      perfil,
-      legal: veredicto.violaciones.map((v) => `${v.reglaId}:${v.accion}`).join(','),
-    },
-  });
+  let sendResult: SendResult | null = null;
+  if (!dryRun) {
+    sendResult = await adapters[intento.canal].send(ctx.env, {
+      to: intento.destinatario,
+      body: veredicto.mensaje,
+      subject: intento.asunto,
+      caseId: contexto.caseId ?? undefined,
+      clientId: intento.clienteId,
+      idempotencyKey: intento.idempotencyKey,
+      template: intento.template,
+      credentials: credenciales,
+      dryRun: false,
+      meta: {
+        source: 'despacho',
+        perfil,
+        legal: veredicto.violaciones.map((v) => `${v.reglaId}:${v.accion}`).join(','),
+      },
+    });
+  } else {
+    sendResult = {
+      ok: true,
+      channel: intento.canal,
+      providerId: 'dry_run',
+      status: 'sent' as const,
+    };
+  }
 
-  return { veredicto, enviado: true, sendResult };
+  // Escribir en messages solo cuando haya un caso (perfil cobranza). El perfil
+  // 'comunicacion' ya deja constancia en comm_envios y no escribe en messages.
+  let messageRow: MessageRow | null = null;
+  if (contexto.caseId && sendResult) {
+    messageRow = await recordMessage(ctx, {
+      caseId: contexto.caseId,
+      clientId: intento.clienteId,
+      channel: intento.canal,
+      direction: 'outbound',
+      providerId: sendResult.providerId ?? null,
+      body: veredicto.mensaje,
+      status: sendResult.ok ? 'sent' : 'failed',
+      error: sendResult.error ?? null,
+      meta: {
+        source: 'despacho',
+        perfil,
+        legal: veredicto.violaciones.map((v) => `${v.reglaId}:${v.accion}`).join(','),
+      },
+    });
+  }
+
+  return { veredicto, enviado: true, sendResult, message: messageRow };
 }
 
 /**

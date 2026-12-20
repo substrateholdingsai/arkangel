@@ -998,8 +998,10 @@ export async function processTelnyxVoiceEvent(
       const summaryText = event.summary || event.transcript || '';
       if (summaryText && caseId) {
         // Telnyx entrega la transcripción/resumen al terminar la llamada
-        // (event.call.conversation.ended trae transcript o summary). Se pasa
-        // por el motor legal y se registran las violaciones.
+        // (event.call.conversation.ended trae transcript o summary). Se evalúa
+        // lo que dijo el asistente (perfil cobranza, respuesta exenta de
+        // presión/horario) y cualquier violación —incluido SANITIZE— escala a
+        // humano. No se evalúa lo que dice el deudor.
         const legal = configLegal(ctx);
         const veredictoTranscripcion = evaluarMensaje({
           ahora: new Date(),
@@ -1009,7 +1011,7 @@ export async function processTelnyxVoiceEvent(
           condusef: legal.condusef,
           clienteId: clientId ?? `cli_${caseId}`,
           clienteNombre: '',
-          perfil: 'comunicacion',
+          perfil: 'cobranza',
           montoCents: 0,
           contactos24h: 0,
           logsReales: 0,
@@ -1021,6 +1023,7 @@ export async function processTelnyxVoiceEvent(
           zonaHoraria: ctx.config.tz,
           caseId,
           esRespuesta: false,
+          respuestaExenta: true,
         });
 
         if (veredictoTranscripcion.violaciones.length > 0) {
@@ -1031,11 +1034,18 @@ export async function processTelnyxVoiceEvent(
           });
         }
 
-        if (!veredictoTranscripcion.permitido) {
+        if (veredictoTranscripcion.violaciones.length > 0) {
           await logEvent(ctx, 'telnyx.transcripcion_bloqueada_legal', {
             caseId,
             clientId: clientId ?? `cli_${caseId}`,
-            payload: { regla: veredictoTranscripcion.bloqueadoPor },
+            payload: {
+              regla: veredictoTranscripcion.bloqueadoPor,
+              violaciones: veredictoTranscripcion.violaciones.map((v) => ({
+                regla: v.reglaId,
+                accion: v.accion,
+                detalle: v.detalle,
+              })),
+            },
           });
           await updateCase(ctx, caseId, { status: 'human' });
         }

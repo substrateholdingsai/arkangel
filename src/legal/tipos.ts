@@ -58,6 +58,11 @@ export interface ContextoLegal {
   // Identidad del emisor (regla 1.1)
   nombreLegal: string;
   condusef: string;
+  /**
+   * Ya se dijo la identidad al inicio de la llamada (canal 'voz'): la regla 1.1
+   * no vuelve a agregar el pie legal en cada frase siguiente.
+   */
+  identidadDicha?: boolean;
 
   // Deudor
   clienteId: string;

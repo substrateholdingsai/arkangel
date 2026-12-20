@@ -19,7 +19,7 @@ import {
 } from '../src/durable/call-session';
 import { percentil, resumenMetrica, resumenMetricas } from '../src/lib/medidas';
 import { platformPrincipal, tenantPrincipal } from '../src/auth/principal';
-import { PipelineVozImpl, type MetricasTurno } from '../src/orquestacion/voice';
+import { PipelineVozImpl, type MetricasTurno, FRASE_SEGURA_VOZ } from '../src/orquestacion/voice';
 import { crearStt, urlSttWorkersAi, type SttLike } from '../src/voice/stt';
 import { crearTts, urlTtsWorkersAi, type TtsLike } from '../src/voice/tts';
 import { puedeOmitirRealtime, spikeVozHabilitado } from '../src/routes/spike';
@@ -357,6 +357,15 @@ describe('pipeline de voz', () => {
       callId: 'spk_1',
       tenantId: 't_alfa',
       traceId: 'trace-1',
+      legal: {
+        nombreLegal: 'Spike Arkangel (prueba)',
+        condusef: '000000',
+        dominiosPermitidos: [],
+        maxContactos24h: 3,
+        ventanaContacto: { inicio: 8, fin: 22 },
+        toleranciaCents: 0,
+        tz: 'America/Mexico_City',
+      },
       cliente: {
         nombre: 'Cliente de prueba',
         montoCents: 125_000,
@@ -503,6 +512,15 @@ describe('pipeline de voz', () => {
       callId: 'spk_1',
       tenantId: 't_alfa',
       traceId: 'trace-1',
+      legal: {
+        nombreLegal: 'Spike Arkangel (prueba)',
+        condusef: '000000',
+        dominiosPermitidos: [],
+        maxContactos24h: 3,
+        ventanaContacto: { inicio: 8, fin: 22 },
+        toleranciaCents: 0,
+        tz: 'America/Mexico_City',
+      },
       cliente: {
         nombre: 'Cliente',
         montoCents: 125_000,
@@ -596,5 +614,74 @@ describe('reunion de Realtime', () => {
     expect(puedeOmitirRealtime(admin, undefined)).toBe(false);
     expect(puedeOmitirRealtime(admin, true)).toBe(false);
     expect(puedeOmitirRealtime(admin, 'false')).toBe(false);
+  });
+
+  // ── Ítem 8: filtro legal de voz siempre activo ──
+  it('hablarConFiltro siempre filtra: con identidad legal habla el texto sano', async () => {
+    const reloj = relojFalso();
+    const eventos: string[] = [];
+    const stt = new SttFalso();
+    const tts = new TtsFalso();
+    const pipeline = new PipelineVozImpl({
+      env: entornoVacio(),
+      callId: 'spk_3',
+      tenantId: 't_alfa',
+      traceId: 'trace-3',
+      legal: {
+        nombreLegal: 'Spike Arkangel (prueba)',
+        condusef: '000000',
+        dominiosPermitidos: [],
+        maxContactos24h: 3,
+        ventanaContacto: { inicio: 8, fin: 22 },
+        toleranciaCents: 0,
+        tz: 'America/Mexico_City',
+      },
+      cliente: {
+        nombre: 'Cliente de prueba',
+        montoCents: 125_000,
+        fechaVencimiento: '2026-10-01',
+        diasRetraso: 20,
+        band: 'medio',
+      },
+      alEvento: (e) => eventos.push(e.tipo),
+      crearStt: (ev) => { stt.conectar(ev); return stt; },
+      crearTts: (alRecibir, onPrimerChunk) => { tts.onPrimerChunk = onPrimerChunk; tts.conectar(alRecibir); return tts; },
+      ahora: reloj.ahora,
+    });
+    const hablado = await pipeline.hablarConFiltro('Hola, tu saldo pendiente vence pronto.');
+    expect(hablado).toBe(true);
+    expect(tts.hablo).toBe(true);
+    expect(tts.texto).toBe('Hola, tu saldo pendiente vence pronto.');
+  });
+
+  it('hablarConFiltro sin identidad legal no habla y escala a humano', async () => {
+    const reloj = relojFalso();
+    const eventos: string[] = [];
+    const stt = new SttFalso();
+    const tts = new TtsFalso();
+    const pipeline = new PipelineVozImpl({
+      env: entornoVacio(),
+      callId: 'spk_2',
+      tenantId: 't_alfa',
+      traceId: 'trace-2',
+      // Sin identidad legal: fail-closed.
+      cliente: {
+        nombre: 'Cliente',
+        montoCents: 125_000,
+        fechaVencimiento: '2026-10-01',
+        diasRetraso: 20,
+        band: 'medio',
+      },
+      alEvento: (e) => eventos.push(e.tipo),
+      crearStt: (ev) => { stt.conectar(ev); return stt; },
+      crearTts: (alRecibir, onPrimerChunk) => { tts.onPrimerChunk = onPrimerChunk; tts.conectar(alRecibir); return tts; },
+      ahora: reloj.ahora,
+    });
+    const hablado = await pipeline.hablarConFiltro('cualquier texto');
+    expect(hablado).toBe(false);
+    // Fail-closed: dice la frase segura y escala (tts.hablo es true porque habla la frase segura).
+    expect(tts.hablo).toBe(true);
+    expect(tts.texto).toBe(FRASE_SEGURA_VOZ);
+    expect(eventos).toContain('escalado_humano');
   });
 });

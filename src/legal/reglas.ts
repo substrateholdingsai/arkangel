@@ -172,6 +172,9 @@ export const REGLAS: Regla[] = [
     ...META['1.1'],
     perfiles: ['cobranza'],
     evaluar(ctx) {
+      // En voz la identidad se dice una vez al inicio de la llamada; si ya se
+      // dijo (identidadDicha), la regla 1.1 no vuelve a exigirla en cada frase.
+      if (ctx.canal === 'voz' && ctx.identidadDicha) return null;
       if (!ctx.nombreLegal) {
         return 'El agente no tiene razón social configurada para este tenant.';
       }
@@ -184,6 +187,11 @@ export const REGLAS: Regla[] = [
       const pie = pieLegal(ctx.nombreLegal, ctx.condusef);
       if (!pie) return { texto: ctx.mensaje, removidos: [] };
       if (contieneIdentidadLegal(ctx.mensaje, ctx.nombreLegal)) {
+        return { texto: ctx.mensaje, removidos: [] };
+      }
+      // En voz la identidad se dice una sola vez al inicio de la llamada;
+      // no se agrega el pie legal en cada frase siguiente.
+      if (ctx.canal === 'voz' && ctx.identidadDicha) {
         return { texto: ctx.mensaje, removidos: [] };
       }
       return {

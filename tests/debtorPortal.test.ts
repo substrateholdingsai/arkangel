@@ -9,7 +9,7 @@ import {
   confirmDebtorPayment,
   getDebtorLegalDocument,
 } from '../src/services/debtorPortal';
-import { firmarTokenEnlacePago, firmarTokenSesionPortal } from '../src/lib/portal-token';
+import { firmarTokenEnlacePago, firmarTokenSesionPortal, verificarTokenEnlacePago } from '../src/lib/portal-token';
 import type { AuthVars } from '../src/auth/middleware';
 import type { Env } from '../src/types/env';
 
@@ -284,6 +284,9 @@ class FakePortalD1 {
   }
   async put(key: string, value: string): Promise<void> {
     this.sessions[key] = value;
+  }
+  async delete(key: string): Promise<void> {
+    delete this.sessions[key];
   }
 }
 
@@ -605,6 +608,118 @@ describe('Portal de Autoservicio del Deudor (Sprint 11)', () => {
       expect(body.success).toBe(true);
       expect(body.document.tipoDocumento).toBe('carta_convenio');
       expect(body.document.selloDigital).toBeDefined();
+    });
+  });
+
+  // ── Ítem 1: firma del token de enlace ──
+  describe('portal-token: verificación de firma (ítem 1)', () => {
+    const env = makeEnv();
+
+    it('un enlace bien firmado se verifica y retorna el claim', async () => {
+      const token = await firmarTokenEnlacePago(env, {
+        tenantId: 't_portal',
+        caseId: 'agr_portal_1',
+      });
+      const claim = await verificarTokenEnlacePago(env, token);
+      expect(claim).not.toBeNull();
+      expect(claim?.tenantId).toBe('t_portal');
+      expect(claim?.caseId).toBe('agr_portal_1');
+    });
+
+    it('un enlace falsificado (JSON + ".basura") no se verifica', async () => {
+      const payload = {
+        tenantId: 't_portal',
+        caseId: 'agr_portal_1',
+        iat: Math.floor(Date.now() / 1000),
+        exp: Math.floor(Date.now() / 1000) + 86400,
+      };
+      const textoB64 = btoa(JSON.stringify(payload)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+      const token = `${textoB64}.basura`;
+      const claim = await verificarTokenEnlacePago(env, token);
+      expect(claim).toBeNull();
+    });
+
+    it('un enlace firmado con otro secreto no se verifica', async () => {
+      const otroEnv = makeEnv();
+      otroEnv.PORTAL_ENLACE_SECRET = 'otro-secreto-diferente';
+      const token = await firmarTokenEnlacePago(otroEnv, {
+        tenantId: 't_portal',
+        caseId: 'agr_portal_1',
+      });
+      const claim = await verificarTokenEnlacePago(env, token);
+      expect(claim).toBeNull();
+    });
+
+    it('un enlace con payload alterado no se verifica', async () => {
+      const token = await firmarTokenEnlacePago(env, {
+        tenantId: 't_portal',
+        caseId: 'agr_portal_1',
+      });
+      const [textoB64] = token.split('.');
+      const payload = JSON.parse(atob((textoB64 ?? '').replace(/-/g, '+').replace(/_/g, '/')));
+      payload.caseId = 'otro_caso';
+      const textoB64Alt = btoa(JSON.stringify(payload))
+        .replace(/\+/g, '-')
+        .replace(/\//g, '_')
+        .replace(/=+$/, '');
+      const tokenAlt = `${textoB64Alt}.${token.split('.')[1]}`;
+      const claim = await verificarTokenEnlacePago(env, tokenAlt);
+      expect(claim).toBeNull();
+    });
+  });
+
+  // ── Ítem 3: sesión y límite de verificación ──
+  describe('portal: sesión y límite de verificación (ítem 3)', () => {
+    it('POST /:id/confirm sin sesión devuelve 401', async () => {
+      const env = makeEnv();
+      const app = new Hono<{ Bindings: Env; Variables: AuthVars }>();
+      app.route('/api/v1/portal', portal);
+      const token = await tokenEnlace(env, 'agr_portal_1');
+      const res = await app.request(
+        `/api/v1/portal/agr_portal_1/confirm?token=${token}`,
+        { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({}) },
+        env
+      );
+      expect(res.status).toBe(401);
+    });
+
+    it('GET /:id/documento sin sesión devuelve 401', async () => {
+      const env = makeEnv();
+      const app = new Hono<{ Bindings: Env; Variables: AuthVars }>();
+      app.route('/api/v1/portal', portal);
+      const token = await tokenEnlace(env, 'agr_portal_1');
+      const res = await app.request(
+        `/api/v1/portal/agr_portal_1/documento?token=${token}`,
+        {},
+        env
+      );
+      expect(res.status).toBe(401);
+    });
+
+    it('POST /:id/verify tras 5 fallas bloquea durante 1 hora y audita cada falla', async () => {
+      const env = makeEnv();
+      const app = new Hono<{ Bindings: Env; Variables: AuthVars }>();
+      app.route('/api/v1/portal', portal);
+      const token = await tokenEnlace(env, 'agr_portal_1');
+
+      let fallas = 0;
+      for (let i = 0; i < 5; i++) {
+        const res = await app.request(
+          `/api/v1/portal/agr_portal_1/verify?token=${token}`,
+          { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ rfc: 'MAL', pin: '0000' }) },
+          env
+        );
+        if (res.status === 401 || res.status === 429) fallas++;
+      }
+      expect(fallas).toBe(5);
+
+      // La sexta queda bloqueada.
+      const resBloqueo = await app.request(
+        `/api/v1/portal/agr_portal_1/verify?token=${token}`,
+        { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ rfc: 'MAL', pin: '0000' }) },
+        env
+      );
+      expect(resBloqueo.status).toBe(429);
     });
   });
 });

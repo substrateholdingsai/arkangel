@@ -28,6 +28,16 @@ export function DebtorPortal({
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
+  // Token de enlace firmado (?token=...) y sesión del titular (X-Portal-Session).
+  const urlToken = (() => {
+    if (typeof window === 'undefined') return null;
+    return new URLSearchParams(window.location.search).get('token') || null;
+  })();
+  const [session, setSession] = useState<string | null>(null);
+  const [verifyStatus, setVerifyStatus] = useState<
+    'idle' | 'verifying' | 'ok' | 'fail'
+  >('idle');
+
   // Estados de interacción
   const [copiedClabe, setCopiedClabe] = useState(false);
   const [copiedRef, setCopiedRef] = useState(false);
@@ -40,6 +50,7 @@ export function DebtorPortal({
   const [trackingKey, setTrackingKey] = useState('');
   const [bankOrigin, setBankOrigin] = useState('');
   const [payerEmail, setPayerEmail] = useState('');
+  const [rfcPin, setRfcPin] = useState('');
   const [submittingPayment, setSubmittingPayment] = useState(false);
   const [confirmSuccessNotice, setConfirmSuccessNotice] = useState<string | null>(null);
 
@@ -47,7 +58,7 @@ export function DebtorPortal({
     setLoading(true);
     setError(null);
     try {
-      const res = await api.getDebtorPortal(portalId);
+      const res = await api.getDebtorPortal(portalId, urlToken ?? undefined);
       setData(res.portal);
     } catch (e: any) {
       setError(
@@ -57,7 +68,7 @@ export function DebtorPortal({
     } finally {
       setLoading(false);
     }
-  }, [portalId]);
+  }, [portalId, urlToken]);
 
   useEffect(() => {
     void cargarPortal();
@@ -94,10 +105,14 @@ export function DebtorPortal({
 
   const abrirDocumentoLegal = async () => {
     setShowDocModal(true);
+    if (!session) {
+      setError('Sesión requerida: verifique su identidad para ver el documento.');
+      return;
+    }
     if (!legalDoc) {
       setLoadingDoc(true);
       try {
-        const res = await api.getDebtorDocument(portalId);
+        const res = await api.getDebtorDocument(portalId, urlToken ?? '', session);
         setLegalDoc(res.document);
       } catch (err: any) {
         setError(err?.message || 'No se pudo generar el documento legal');
@@ -110,12 +125,22 @@ export function DebtorPortal({
   const enviarReportePago = async (e: React.FormEvent) => {
     e.preventDefault();
     setSubmittingPayment(true);
+    if (!session) {
+      setError('Sesión requerida: verifique su identidad antes de reportar el pago.');
+      setSubmittingPayment(false);
+      return;
+    }
     try {
-      const res = await api.confirmDebtorPayment(portalId, {
-        trackingKey: trackingKey.trim() || undefined,
-        bankOrigin: bankOrigin.trim() || undefined,
-        payerEmail: payerEmail.trim() || undefined,
-      });
+      const res = await api.confirmDebtorPayment(
+        portalId,
+        urlToken ?? '',
+        session,
+        {
+          trackingKey: trackingKey.trim() || undefined,
+          bankOrigin: bankOrigin.trim() || undefined,
+          payerEmail: payerEmail.trim() || undefined,
+        }
+      );
       setConfirmSuccessNotice(res.message);
       setShowConfirmModal(false);
       // Recargar estado del portal
@@ -561,6 +586,88 @@ export function DebtorPortal({
                   className="rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white font-semibold px-4 py-2 transition-colors disabled:opacity-50 flex items-center gap-1.5"
                 >
                   {submittingPayment ? 'Enviando…' : 'Enviar Confirmación'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      ) : null}
+
+      {/* Modal: Verificación de Titular (RFC / PIN) */}
+      {!session && verifyStatus !== 'fail' ? (
+        <div className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl max-w-md w-full p-6 shadow-xl border border-slate-200 relative">
+            <button
+              onClick={() => setVerifyStatus('idle')}
+              className="absolute top-4 right-4 text-slate-400 hover:text-slate-600 p-1 rounded-md"
+            >
+              <X className="w-5 h-5" />
+            </button>
+
+            <div className="w-10 h-10 rounded-xl bg-indigo-50 text-indigo-700 flex items-center justify-center mb-4">
+              <Lock className="w-6 h-6" />
+            </div>
+
+            <h3 className="text-base font-bold text-slate-900 mb-1">
+              Verifique su identidad
+            </h3>
+            <p className="text-xs text-slate-500 mb-4">
+              Para ver monto, CLABE y descargar el documento, confirme que es el titular del caso.
+              Ingrese los últimos 4 dígitos de su RFC o su PIN.
+            </p>
+
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                setVerifyStatus('verifying');
+                try {
+                  const res = await api.verifyDebtorPortal(
+                    portalId,
+                    urlToken ?? '',
+                    { rfc: rfcPin.trim() || undefined }
+                  );
+                  if (res.sesion) {
+                    setSession(res.sesion);
+                    setVerifyStatus('ok');
+                  } else {
+                    setVerifyStatus('fail');
+                    setError('No se pudo verificar la identidad.');
+                  }
+                } catch (err: any) {
+                  setVerifyStatus('fail');
+                  setError(err?.message || 'Error al verificar la identidad.');
+                }
+              }}
+              className="space-y-3.5 text-xs"
+            >
+              <div>
+                <label className="block text-slate-700 font-semibold mb-1">
+                  Últimos 4 dígitos del RFC o PIN
+                </label>
+                <input
+                  type="text"
+                  maxLength={4}
+                  placeholder="Ej: XYZ1"
+                  value={rfcPin}
+                  onChange={(e) => setRfcPin(e.target.value)}
+                  className="w-full rounded-lg border border-slate-300 p-2.5 text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-500 font-mono"
+                  autoFocus
+                />
+              </div>
+              <div className="pt-2 flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setVerifyStatus('idle')}
+                  className="rounded-lg border border-slate-300 px-4 py-2 font-semibold text-slate-600 hover:bg-slate-50 transition-colors"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  disabled={verifyStatus === 'verifying'}
+                  className="rounded-lg bg-indigo-700 hover:bg-indigo-800 text-white font-semibold px-4 py-2 transition-colors disabled:opacity-50"
+                >
+                  {verifyStatus === 'verifying' ? 'Verificando…' : 'Verificar identidad'}
                 </button>
               </div>
             </form>

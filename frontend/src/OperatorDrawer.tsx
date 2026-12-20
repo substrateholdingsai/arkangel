@@ -159,14 +159,20 @@ export function OperatorDrawer({
     );
   };
 
-  const insertarEnlacePortal = () => {
+  const insertarEnlacePortal = async () => {
     if (!ws) return;
-    const portalUrl = `${window.location.origin}/pay/${ws.case.id}`;
-    setReplyText((prev) =>
-      prev
-        ? `${prev} Puede consultar su descuento y liquidar en 1-click SPEI aquí: ${portalUrl}`
-        : `Consulte su descuento y liquide en 1-click SPEI aquí: ${portalUrl}`
-    );
+    try {
+      const { enlace } = await api.createDebtorPortalLink(ws.case.id);
+      setReplyText((prev) =>
+        prev
+          ? `${prev} Puede consultar su descuento y liquidar en 1-click SPEI aquí: ${enlace}`
+          : `Consulte su descuento y liquide en 1-click SPEI aquí: ${enlace}`
+      );
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : 'No se pudo obtener el enlace de pago del portal.'
+      );
+    }
   };
 
   const certificarNotificacionManual = async () => {
@@ -693,7 +699,19 @@ export function OperatorDrawer({
                     </div>
                     <button
                       type="button"
-                      onClick={() => window.open(`/pay/${ws.case.id}`, '_blank')}
+                      onClick={async () => {
+                        if (!ws) return;
+                        try {
+                          const { enlace } = await api.createDebtorPortalLink(ws.case.id);
+                          window.open(enlace, '_blank');
+                        } catch (err) {
+                          setError(
+                            err instanceof Error
+                              ? err.message
+                              : 'No se pudo obtener el enlace del portal.'
+                          );
+                        }
+                      }}
                       className="text-[10px] text-emerald-700 hover:text-emerald-900 font-semibold underline shrink-0 ml-1"
                       title="Abrir portal de autoservicio del deudor con checkout SPEI"
                     >

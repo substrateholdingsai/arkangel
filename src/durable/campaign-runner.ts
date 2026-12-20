@@ -23,6 +23,7 @@ import { resolveTenantConfig } from '../tenancy/config';
 import { enviarConCumplimiento, type IntentoEnvio } from '../legal/despacho';
 import type { ChannelName } from '../channels/types';
 import type { TenantContext } from '../tenancy/types';
+import { construirComponentesMeta } from '../comunicacion/plantillas';
 import { consultarVigenciaRepep, estaEnRepep } from '../services/repep';
 
 export interface CampaignState {
@@ -259,6 +260,14 @@ export class CampaignRunnerDO {
 
         const canal = payload.canal as ChannelName;
         const destinatario = canal === 'email' ? item.email! : phone;
+        const metaTemplateRef =
+          plantilla && canal === 'whatsapp'
+            ? {
+                name: plantilla.metaName || plantilla.id,
+                lang: plantilla.lang,
+                components: construirComponentesMeta(plantilla, vars),
+              }
+            : null;
         const intento: IntentoEnvio = {
           canal,
           mensaje: evalRes.textoRenderizado ?? plantilla.bodyPreview,
@@ -269,6 +278,8 @@ export class CampaignRunnerDO {
           email: canal === 'email' ? item.email : null,
           montoCents: 0,
           perfil: 'comunicacion',
+          template: metaTemplateRef ?? undefined,
+          dryRun: ((payload as unknown as { dry_run?: boolean }).dry_run === true),
         };
 
         let sendOk = false;

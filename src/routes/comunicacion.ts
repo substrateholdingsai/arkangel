@@ -37,7 +37,7 @@ import type { ChannelName } from '../channels/types';
 import { enviarConCumplimiento } from '../legal/despacho';
 import { resolveTenantConfig } from '../tenancy/config';
 import type { TenantContext } from '../tenancy/types';
-import { renderizarPlantilla } from '../comunicacion/plantillas';
+import { renderizarPlantilla, construirComponentesMeta } from '../comunicacion/plantillas';
 import { logger } from '../lib/logger';
 import {
   consultarVigenciaRepep,
@@ -627,6 +627,19 @@ comunicacion.post('/comunicacion/send', async (c) => {
     mensajeTexto = render.texto ?? plantilla.bodyPreview;
   }
 
+  // Plantilla de WhatsApp (Meta): componentes estructurados para envíos de
+  // plantilla fuera de la ventana de 24 h.
+  let metaTemplateRef:
+    | { name: string; lang: string; components: any[] }
+    | null = null;
+  if (plantilla) {
+    metaTemplateRef = {
+      name: plantilla.metaName || plantilla.id,
+      lang: plantilla.lang,
+      components: construirComponentesMeta(plantilla, payload.variables ?? {}),
+    };
+  }
+
   if (!mensajeTexto.trim()) {
     // Generar cuerpo por defecto si no vino template ni body
     if (payload.tipo === 'order_confirmation') {
@@ -741,6 +754,8 @@ comunicacion.post('/comunicacion/send', async (c) => {
     email: isEmail ? contactoFinal : null,
     montoCents: 0,
     perfil: 'comunicacion',
+    template: metaTemplateRef ?? undefined,
+    dryRun: payload.dry_run === true,
   });
 
   if (!resultado.enviado) {

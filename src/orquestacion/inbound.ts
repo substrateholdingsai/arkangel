@@ -57,20 +57,23 @@ export async function handleInbound(env: Env, inbound: InboundMessage): Promise<
   }
 
   if (clients.length > 1) {
-    // Más de un cliente con el mismo contacto: no se responde automáticamente,
-    // el caso (si lo hay) pasa a humano para que un operador lo resuelva.
-    const openCase = await findOpenCase(ctx, clients[0]!.id);
-    if (openCase) {
-      await updateCase(ctx, openCase.id, { status: 'human' });
-      await logEvent(ctx, 'inbound.contacto_ambiguo', {
-        caseId: openCase.id,
-        clientId: clients[0]!.id,
-        payload: {
-          channel: inbound.channel,
-          from: inbound.from,
-          clientes: clients.map((c) => c.id),
-        },
-      });
+    // Más de un cliente con el mismo contacto: no se responde automáticamente.
+    // Pasa a humano el caso abierto de CADA cliente que coincida para que un
+    // operador lo resuelva sin revelar datos de uno a otro.
+    for (const cliente of clients) {
+      const openCase = await findOpenCase(ctx, cliente.id);
+      if (openCase) {
+        await updateCase(ctx, openCase.id, { status: 'human' });
+        await logEvent(ctx, 'inbound.contacto_ambiguo', {
+          caseId: openCase.id,
+          clientId: cliente.id,
+          payload: {
+            channel: inbound.channel,
+            from: inbound.from,
+            clientes: clients.map((c) => c.id),
+          },
+        });
+      }
     }
     return { handled: true, intent: 'contacto_ambiguo', replied: false };
   }
@@ -208,14 +211,29 @@ export async function handleInbound(env: Env, inbound: InboundMessage): Promise<
     }
 
     case 'numero_equivocado': {
-      // No se revela nada del caso ni de la deuda. El contacto se marca como no
-      // válido para este cliente (se paran los envíos) y el caso pasa a humano.
-      await markDoNotDisturb(ctx, client.id, true);
+      // No se revela nada del caso ni de la deuda. Se marca como inválido solo
+      // ese contacto para este cliente (supresión del número), dejando los
+      // demás canales activos. El caso pasa a humano.
+      if (phone) {
+        await ctx.env.DB.prepare(
+          `INSERT OR IGNORE INTO comm_suppressions (id, tenant_id, contacto, reason, detail, created_at)
+           VALUES (?, ?, ?, ?, ?, ?)`
+        )
+          .bind(
+            `supp_${ctx.tenantId}_${phone}_blocked`,
+            ctx.tenantId,
+            phone,
+            'blocked',
+            'numero_equivocado_deudor',
+            nowIso()
+          )
+          .run();
+      }
       await updateCase(ctx, caseId, { status: 'human' });
       await logEvent(ctx, 'inbound.numero_equivocado', {
         caseId,
         clientId: client.id,
-        payload: { channel: inbound.channel, from: inbound.from },
+        payload: { channel: inbound.channel, from: inbound.from, contacto: phone ?? null },
       });
       break;
     }

@@ -834,23 +834,46 @@ export const api = {
     }),
 
   // Portal de Autoservicio del Deudor (1-Click SPEI Checkout)
-  getDebtorPortal: (id: string) =>
-    request<{ success: boolean; portal: DebtorPortalData }>(
-      `/api/v1/portal/${encodeURIComponent(id)}`
+  createDebtorPortalLink: (id: string) =>
+    request<{ ok: boolean; enlace: string; token: string }>(
+      `/api/v1/portal/${encodeURIComponent(id)}/link`,
+      { method: 'POST' }
+    ),
+
+  getDebtorPortal: (id: string, token?: string) =>
+    request<{ success: boolean; portal: DebtorPortalData; verificado?: boolean }>(
+      `/api/v1/portal/${encodeURIComponent(id)}?token=${encodeURIComponent(token ?? '')}`
+    ),
+
+  verifyDebtorPortal: (
+    id: string,
+    token: string,
+    payload: { rfc?: string; pin?: string; phone?: string }
+  ) =>
+    request<{ ok: boolean; verificado: boolean; sesion?: string }>(
+      `/api/v1/portal/${encodeURIComponent(id)}/verify?token=${encodeURIComponent(token)}`,
+      { method: 'POST', body: JSON.stringify(payload) }
     ),
 
   confirmDebtorPayment: (
     id: string,
+    token: string,
+    session: string,
     payload: { trackingKey?: string; bankOrigin?: string; payerEmail?: string; notes?: string }
   ) =>
-    request<PaymentConfirmationResponse>(`/api/v1/portal/${encodeURIComponent(id)}/confirm`, {
-      method: 'POST',
-      body: JSON.stringify(payload),
-    }),
+    request<PaymentConfirmationResponse>(
+      `/api/v1/portal/${encodeURIComponent(id)}/confirm?token=${encodeURIComponent(token)}`,
+      {
+        method: 'POST',
+        headers: { 'X-Portal-Session': session },
+        body: JSON.stringify(payload),
+      }
+    ),
 
-  getDebtorDocument: (id: string) =>
+  getDebtorDocument: (id: string, token: string, session: string) =>
     request<{ success: boolean; document: DebtorLegalDocument }>(
-      `/api/v1/portal/${encodeURIComponent(id)}/document`
+      `/api/v1/portal/${encodeURIComponent(id)}/documento?token=${encodeURIComponent(token)}`,
+      { headers: { 'X-Portal-Session': session } }
     ),
 
   // Constancias de Notificación Digital NOM-151-SCFI-2016

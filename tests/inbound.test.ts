@@ -171,11 +171,15 @@ describe('inbound: IA de entrada', () => {
       let doNotDisturb = false;
       let casoEstado: string | null = null;
       let respondido = false;
+      let contactoSuprimido: string | null = null;
       db.prepare = (sql: string) => {
         const s = sql.trim();
         const bindMock = (..._params: any[]) => {
           if (s.includes('UPDATE clients SET do_not_disturb')) {
             doNotDisturb = true;
+          }
+          if (s.includes('comm_suppressions')) {
+            contactoSuprimido = _params[2];
           }
           if (s.includes('UPDATE cases SET status')) {
             casoEstado = _params[0];
@@ -198,7 +202,9 @@ describe('inbound: IA de entrada', () => {
       expect(result.handled).toBe(true);
       expect(result.intent).toBe('numero_equivocado');
       expect(result.replied).toBe(false);
-      expect(doNotDisturb).toBe(true);
+      // Supresión del contacto (solo ese número), no DND de todo el cliente.
+      expect(doNotDisturb).toBe(false);
+      expect(contactoSuprimido).toBe('+525511110001');
       expect(casoEstado).toBe('human');
       expect(respondido).toBe(false);
       expect(draftReplyMock).not.toHaveBeenCalled();

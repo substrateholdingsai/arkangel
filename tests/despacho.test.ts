@@ -1,6 +1,7 @@
 import { describe, expect, it, vi, type Mock } from 'vitest';
 import { enviarConCumplimiento } from '../src/legal/despacho';
 import { adapters } from '../src/channels';
+import { recordMessage } from '../src/services/mensajes';
 import type { Env } from '../src/types/env';
 import type { TenantContext } from '../src/tenancy/types';
 import type { ChannelName } from '../src/channels/types';
@@ -14,7 +15,14 @@ vi.mock('../src/channels', () => ({
   testChannelConnectivity: vi.fn(),
 }));
 
+vi.mock('../src/services/mensajes', () => ({
+  countContactos24h: vi.fn(async () => 0),
+  countSentForCase: vi.fn(async () => 0),
+  recordMessage: vi.fn(async () => ({ id: 'msg_1', case_id: 'cas_1' } as any)),
+}));
+
 const sendSpy = adapters.whatsapp.send as unknown as Mock;
+const recordMessageSpy = recordMessage as unknown as Mock;
 
 function ctxEnv(): Env {
   return {
@@ -49,7 +57,7 @@ function tenantContext(): TenantContext {
       dryRun: false,
     },
     channels: [],
-    principal: { kind: 'platform', actorId: 'actor_1', role: 'super_admin', scopes: [] },
+    principal: { kind: 'platform', actorId: 'a', role: 'super_admin', tenantId: 't_1', scopes: new Set<string>() },
   } as unknown as TenantContext;
 }
 
@@ -68,10 +76,13 @@ function intento(overrides: Partial<Parameters<typeof enviarConCumplimiento>[1]>
 }
 
 describe('despacho: punto único de salida legal', () => {
-  it('envía y registra cuando el veredicto permite', async () => {
-    sendSpy.mockClear();
+  beforeEach(() => {
+    vi.resetAllMocks();
     sendSpy.mockResolvedValue({ ok: true, providerId: 'prov_1', error: null });
+    recordMessageSpy.mockResolvedValue({ id: 'msg_1', case_id: 'cas_1' } as any);
+  });
 
+  it('envía y registra cuando el veredicto permite', async () => {
     const ctx = tenantContext();
     const resultado = await enviarConCumplimiento(ctx, intento());
 
@@ -82,8 +93,6 @@ describe('despacho: punto único de salida legal', () => {
   });
 
   it('sanea un mensaje con amenaza: el texto sucio no sale y se registra la violación', async () => {
-    sendSpy.mockClear();
-    sendSpy.mockResolvedValue({ ok: true, providerId: 'prov_1', error: null });
     const ctx = tenantContext();
     const resultado = await enviarConCumplimiento(ctx, {
       ...intento(),
@@ -100,8 +109,6 @@ describe('despacho: punto único de salida legal', () => {
   });
 
   it('sanea un mensaje con link acortado: el link no sale y se registra la violación', async () => {
-    sendSpy.mockClear();
-    sendSpy.mockResolvedValue({ ok: true, providerId: 'prov_1', error: null });
     const ctx = tenantContext();
     const resultado = await enviarConCumplimiento(ctx, {
       ...intento(),
@@ -118,7 +125,6 @@ describe('despacho: punto único de salida legal', () => {
   });
 
   it('bloquea cobro con monto superior al contrato (4.2) sin enviar', async () => {
-    sendSpy.mockClear();
     const contrato = { monto_pactado_cents: 10000, clabe: '012000000000000001' };
     const ctx = tenantContext();
     const resultado = await enviarConCumplimiento(ctx, {
@@ -136,7 +142,6 @@ describe('despacho: punto único de salida legal', () => {
   });
 
   it('perfil comunicacion: bloquea contenido de cobranza (6.1) sin enviar', async () => {
-    sendSpy.mockClear();
     const ctx = tenantContext();
     const resultado = await enviarConCumplimiento(ctx, {
       ...intento(),
@@ -152,8 +157,6 @@ describe('despacho: punto único de salida legal', () => {
   });
 
   it('perfil comunicacion: permite aviso sin contenido de cobranza', async () => {
-    sendSpy.mockClear();
-    sendSpy.mockResolvedValue({ ok: true, providerId: 'prov_1', error: null });
     const ctx = tenantContext();
     const resultado = await enviarConCumplimiento(ctx, {
       ...intento(),
@@ -162,6 +165,72 @@ describe('despacho: punto único de salida legal', () => {
     });
 
     expect(resultado.enviado).toBe(true);
+    expect(resultado.sendResult?.ok).toBe(true);
+    expect(resultado.message).toBeNull();
     expect(sendSpy).toHaveBeenCalledTimes(1);
+  });
+
+  // Ítem 5: recordMessage solo se escribe cuando hay caseId; el perfil
+  // 'comunicacion' no escribe en messages (ya queda en comm_envios).
+  it('perfil cobranza con caseId escribe en messages', async () => {
+    const ctx = tenantContext();
+    const resultado = await enviarConCumplimiento(ctx, {
+      ...intento(),
+      perfil: 'cobranza',
+      caseId: 'cas_1',
+    });
+
+    expect(resultado.enviado).toBe(true);
+    expect(sendSpy).toHaveBeenCalledTimes(1);
+    expect(resultado.message).not.toBeNull();
+  });
+
+  // Ítem 7: dryRun ─ si ctx.config.dryRun o intento.dryRun es true, no se envía.
+  it('dryRun del ctx.config impide el envío al proveedor', async () => {
+    const ctx = tenantContext();
+    ctx.config.dryRun = true;
+    const resultado = await enviarConCumplimiento(ctx, {
+      ...intento(),
+      perfil: 'cobranza',
+      caseId: 'cas_1',
+    });
+
+    expect(sendSpy).not.toHaveBeenCalled();
+    expect(resultado.enviado).toBe(true);
+    expect(resultado.sendResult?.providerId).toBe('dry_run');
+  });
+
+  it('dryRun del intento gana sobre el ctx y no envía', async () => {
+    const ctx = tenantContext();
+    const resultado = await enviarConCumplimiento(ctx, {
+      ...intento(),
+      perfil: 'cobranza',
+      caseId: 'cas_1',
+      dryRun: true,
+    });
+
+    expect(sendSpy).not.toHaveBeenCalled();
+    expect(resultado.enviado).toBe(true);
+    expect(resultado.sendResult?.providerId).toBe('dry_run');
+  });
+
+  // Ítem 6: plantilla de WhatsApp se pasa al adaptador.
+  it('perfil cobranza con template WhatsApp la envía al adaptador', async () => {
+    const ctx = tenantContext();
+    await enviarConCumplimiento(ctx, {
+      ...intento(),
+      perfil: 'cobranza',
+      caseId: 'cas_1',
+      canal: 'whatsapp',
+      template: { name: 'order_confirmation_v1', lang: 'es_MX', components: [] },
+    });
+
+    expect(sendSpy).toHaveBeenCalledTimes(1);
+    const args = sendSpy.mock.calls[0]?.[1] as any;
+    expect(args.template).toEqual({
+      name: 'order_confirmation_v1',
+      lang: 'es_MX',
+      components: [],
+    });
   });
 });

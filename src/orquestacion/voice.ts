@@ -98,8 +98,6 @@ export interface OpcionesPipeline {
   ahora?: () => number;
   /** Identidad legal del tenant para el motor de cumplimiento (canal voz). */
   legal?: ContextoLegalVoz;
-  /** Filtro legal del pipeline: apagado por defecto. */
-  legalVozHabilitado?: boolean;
 }
 
 /** Eventos que el pipeline emite hacia el Durable Object. */
@@ -216,8 +214,9 @@ export class PipelineVozImpl implements PipelineVoz {
    */
   private turnoDeLocucion: TurnoVoz | null = null;
 
-  /** Filtro legal del canal voz: apagado por defecto (flag `legalVozHabilitado`). */
-  private readonly legalVozHabilitado: boolean;
+  /** La identidad legal ya se dijo al inicio de la llamada (regla 1.1), así que
+   * el filtro de voz no vuelve a agregar el pie legal en cada frase. */
+  private identidadDicha = true;
   /** Datos de identidad legal del tenant (se resuelven fuera del pipeline). */
   private readonly legal: ContextoLegalVoz | undefined;
 
@@ -228,7 +227,6 @@ export class PipelineVozImpl implements PipelineVoz {
       spanId: 'spik-voz',
       sampled: true,
     });
-    this.legalVozHabilitado = opciones.legalVozHabilitado === true;
     this.legal = opciones.legal;
 
     const eventos: EventosStt = {
@@ -270,24 +268,34 @@ export class PipelineVozImpl implements PipelineVoz {
   /**
    * Dice un texto por TTS solo si pasa el filtro legal del canal voz.
    *
+   * El filtro siempre está activo (no hay flag que lo desactive). Si no hay
+   * identidad legal configurada (legal undefined), no se habla nada y se
+   * escala a humano.
+   *
    * Devuelve `true` si se habló (el texto original o su versión saneada). Si el
    * motor bloquea, dice una frase fija segura, emite `escalado_humano` y
    * devuelve `false` para que el llamador sepa que se escaló.
    */
   async hablarConFiltro(texto: string): Promise<boolean> {
-    if (!this.legalVozHabilitado) {
-      await this.tts?.hablar(texto);
-      return true;
-    }
     if (!this.tts) return true;
+
+    // Sin identidad legal no se habla nada: fail-closed.
+    if (!this.legal) {
+      this.opciones.alEvento({
+        tipo: 'escalado_humano',
+        motivo: 'voz sin identidad legal configurada',
+      });
+      await this.tts.hablar(FRASE_SEGURA_VOZ);
+      return false;
+    }
 
     const ctx: ContextoLegal = {
       ahora: new Date(),
       canal: 'voz',
       mensaje: texto,
       perfil: 'cobranza',
-      nombreLegal: this.legal?.nombreLegal ?? '',
-      condusef: this.legal?.condusef ?? '',
+      nombreLegal: this.legal.nombreLegal,
+      condusef: this.legal.condusef,
       clienteId: this.opciones.callId,
       clienteNombre: this.opciones.cliente.nombre,
       telefono: null,
@@ -298,13 +306,14 @@ export class PipelineVozImpl implements PipelineVoz {
       contactos24h: 0,
       logsReales: 0,
       logsCrm: 0,
-      dominiosPermitidos: this.legal?.dominiosPermitidos ?? [],
-      maxContactos24h: this.legal?.maxContactos24h ?? 0,
-      ventanaContacto: this.legal?.ventanaContacto ?? { inicio: 0, fin: 0 },
-      toleranciaCents: this.legal?.toleranciaCents ?? 0,
-      zonaHoraria: this.legal?.tz ?? 'America/Mexico_City',
+      dominiosPermitidos: this.legal.dominiosPermitidos,
+      maxContactos24h: this.legal.maxContactos24h,
+      ventanaContacto: this.legal.ventanaContacto,
+      toleranciaCents: this.legal.toleranciaCents,
+      zonaHoraria: this.legal.tz,
       caseId: undefined,
       esRespuesta: false,
+      identidadDicha: this.identidadDicha,
     };
 
     const veredicto = evaluarMensaje(ctx);
@@ -316,6 +325,10 @@ export class PipelineVozImpl implements PipelineVoz {
       await this.tts.hablar(FRASE_SEGURA_VOZ);
       return false;
     }
+
+    // La identidad se dice una sola vez: a partir de la segunda frase, no se
+    // vuelve a agregar el pie legal (regla 1.1 con identidadDicha).
+    this.identidadDicha = true;
 
     await this.tts.hablar(veredicto.mensaje);
     return true;

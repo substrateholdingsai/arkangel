@@ -20,12 +20,20 @@ import {
   verificarTokenEnlacePago,
   firmarTokenSesionPortal,
   verificarTokenSesionPortal,
+  type ClaimEnlacePago,
+  type ClaimSesionPortal,
   CLAVE_KV_SESION_PORTAL,
   LIMITE_INTENTOS_CONFIRMACION,
+  LIMITE_INTENTOS_VERIFICACION,
+  VENTANA_VERIFICACION_MIN,
+  BLOQUEO_VERIFICACION_MIN,
+  CLAVE_KV_INTENTOS_VERIFICACION,
+  CLAVE_KV_BLOQUEO_VERIFICACION,
 } from '../lib/portal-token';
 import { exigePrincipalConScope } from './guard';
 import { verifyDebtorIdentity } from '../services/a2a';
 import { resolveTenantContext } from '../tenancy/context';
+import { logEventForTenant } from '../services/eventos';
 import type { Env } from '../types/env';
 import type { AuthVars } from '../auth/middleware';
 import type { Principal } from '../auth/principal';
@@ -126,11 +134,33 @@ portal.get('/:id', async (c) => {
  * POST /api/v1/portal/:id/verify
  * Verifica al titular con RFC (últimos 4) o PIN, como /a2a/auth, y emite
  * una sesión de portal válida 30 minutos.
+ *
+ * Rate limit: máximo 5 intentos por caso cada 30 minutos. Al alcanzarse se
+ * bloquea la verificación del caso durante 1 hora. Cada falla se auditra.
  */
 portal.post('/:id/verify', async (c) => {
   const id = c.req.param('id');
   if (!id) {
     return c.json({ error: 'id_required' }, 400);
+  }
+
+  const ahoraUnix = Math.floor(Date.now() / 1000);
+
+  // Bloqueo activo por exceso de intentos (1 hora).
+  const bloqueoRaw = await c.env.KV.get(CLAVE_KV_BLOQUEO_VERIFICACION(id));
+  if (bloqueoRaw) {
+    try {
+      const bloqueo = JSON.parse(bloqueoRaw);
+      if (bloqueo.exp > ahoraUnix) {
+        return c.json(
+          { ok: false, error: 'verificacion_bloqueada', retry_in: bloqueo.exp - ahoraUnix },
+          429
+        );
+      }
+      await c.env.KV.delete(CLAVE_KV_BLOQUEO_VERIFICACION(id));
+    } catch {
+      await c.env.KV.delete(CLAVE_KV_BLOQUEO_VERIFICACION(id));
+    }
   }
 
   const token = c.req.query('token');
@@ -176,6 +206,44 @@ portal.post('/:id/verify', async (c) => {
   });
 
   if (!resultado.verified) {
+    // Contar intento fallido y auditar.
+    const intentosRaw = await c.env.KV.get(CLAVE_KV_INTENTOS_VERIFICACION(id));
+    let intentos = 0;
+    if (intentosRaw) {
+      try {
+        intentos = JSON.parse(intentosRaw).intentos ?? 0;
+      } catch {
+        intentos = 0;
+      }
+    }
+    intentos += 1;
+
+    await logEventForTenant(c.env, claim.tenantId, 'portal.verify_fallido', {
+      caseId: id,
+      payload: { intentos, error: resultado.error },
+    });
+
+    if (intentos >= LIMITE_INTENTOS_VERIFICACION) {
+      // Bloquear durante 1 hora.
+      await c.env.KV.put(
+        CLAVE_KV_BLOQUEO_VERIFICACION(id),
+        JSON.stringify({ exp: ahoraUnix + BLOQUEO_VERIFICACION_MIN * 60 }),
+        { expirationTtl: BLOQUEO_VERIFICACION_MIN * 60 }
+      );
+      await c.env.KV.delete(CLAVE_KV_INTENTOS_VERIFICACION(id));
+      return c.json(
+        { ok: false, error: 'verificacion_bloqueada', retry_in: BLOQUEO_VERIFICACION_MIN * 60 },
+        429
+      );
+    }
+
+    // Ventana de 30 minutos para el contador de intentos.
+    await c.env.KV.put(
+      CLAVE_KV_INTENTOS_VERIFICACION(id),
+      JSON.stringify({ intentos, exp: ahoraUnix + VENTANA_VERIFICACION_MIN * 60 }),
+      { expirationTtl: VENTANA_VERIFICACION_MIN * 60 }
+    );
+
     logger.warn('Verificación de titular fallida en portal', {
       caseId: id,
       tenantId: claim.tenantId,
@@ -183,6 +251,9 @@ portal.post('/:id/verify', async (c) => {
     });
     return c.json({ ok: false, error: resultado.error ?? 'auth_failed' }, 401);
   }
+
+  // Éxito: limpiar intentos y emitir sesión.
+  await c.env.KV.delete(CLAVE_KV_INTENTOS_VERIFICACION(id));
 
   const sessionToken = await firmarTokenSesionPortal(c.env, {
     tenantId: claim.tenantId,
@@ -206,6 +277,25 @@ portal.post('/:id/verify', async (c) => {
 });
 
 /**
+ * Valida el header X-Portal-Session: debe ser un token de sesión válido para
+ * este caso y este tenant. Retorna el claim de sesión o null.
+ */
+async function leerYValidarSesionPortal(
+  env: Env,
+  id: string,
+  claim: ClaimEnlacePago,
+  sessionHeader: string | null
+): Promise<ClaimSesionPortal | null> {
+  if (!sessionHeader) return null;
+  const sesion = await verificarTokenSesionPortal(env, sessionHeader);
+  if (!sesion) return null;
+  if (sesion.caseId !== id || sesion.tenantId !== claim.tenantId) return null;
+  const ahoraUnix = Math.floor(Date.now() / 1000);
+  if (sesion.exp <= ahoraUnix) return null;
+  return sesion;
+}
+
+/**
  * POST /api/v1/portal/:id/confirm
  * Reporte de transferencia SPEI por el titular. Exige sesión verificada y
  * respeta el límite de intentos.
@@ -222,24 +312,28 @@ portal.post('/:id/confirm', async (c) => {
     return c.json({ error: 'enlace_invalido' }, 404);
   }
 
-  const sesionRaw = await c.env.KV.get(CLAVE_KV_SESION_PORTAL(id));
-  let sesion: { clientId: string; tenantId: string; exp: number; attempts: number } | null = null;
-  if (sesionRaw) {
-    try {
-      sesion = JSON.parse(sesionRaw);
-    } catch {
-      sesion = null;
-    }
-  }
-  const ahoraUnix = Math.floor(Date.now() / 1000);
-  if (
-    !sesion ||
-    sesion.tenantId !== claim.tenantId ||
-    sesion.exp <= ahoraUnix
-  ) {
+  const sesion = await leerYValidarSesionPortal(
+    c.env,
+    id,
+    claim,
+    c.req.header('X-Portal-Session') ?? null
+  );
+  if (!sesion) {
     return c.json({ ok: false, error: 'sesion_requerida' }, 401);
   }
-  if (sesion.attempts >= LIMITE_INTENTOS_CONFIRMACION) {
+
+  // Leer el registro de sesión en KV para hacer cumplir el límite de intentos.
+  const sesionRaw = await c.env.KV.get(CLAVE_KV_SESION_PORTAL(id));
+  let sesionKv: { attempts: number } | null = null;
+  if (sesionRaw) {
+    try {
+      sesionKv = JSON.parse(sesionRaw);
+    } catch {
+      sesionKv = null;
+    }
+  }
+  const intentos = sesionKv?.attempts ?? 0;
+  if (intentos >= LIMITE_INTENTOS_CONFIRMACION) {
     return c.json({ ok: false, error: 'intentos_agotados' }, 429);
   }
 
@@ -249,18 +343,30 @@ portal.post('/:id/confirm', async (c) => {
       tenantId: claim.tenantId,
     });
 
-    if (result.success) {
-      sesion.attempts = LIMITE_INTENTOS_CONFIRMACION;
-      await c.env.KV.put(CLAVE_KV_SESION_PORTAL(id), JSON.stringify(sesion), { expirationTtl: 1800 });
-    } else {
-      sesion.attempts += 1;
-      await c.env.KV.put(CLAVE_KV_SESION_PORTAL(id), JSON.stringify(sesion), { expirationTtl: 1800 });
-    }
+    const siguienteIntentos = result.success ? LIMITE_INTENTOS_CONFIRMACION : intentos + 1;
+    await c.env.KV.put(
+      CLAVE_KV_SESION_PORTAL(id),
+      JSON.stringify({
+        clientId: claim.caseId,
+        tenantId: claim.tenantId,
+        exp: Math.floor(Date.now() / 1000) + 1800,
+        attempts: siguienteIntentos,
+      }),
+      { expirationTtl: 1800 }
+    );
 
     return c.json(result);
   } catch (error: any) {
-    sesion.attempts += 1;
-    await c.env.KV.put(CLAVE_KV_SESION_PORTAL(id), JSON.stringify(sesion), { expirationTtl: 1800 });
+    await c.env.KV.put(
+      CLAVE_KV_SESION_PORTAL(id),
+      JSON.stringify({
+        clientId: claim.caseId,
+        tenantId: claim.tenantId,
+        exp: Math.floor(Date.now() / 1000) + 1800,
+        attempts: intentos + 1,
+      }),
+      { expirationTtl: 1800 }
+    );
     logger.error('Error registrando confirmación de pago en portal', {
       id,
       error: error?.message,
@@ -292,16 +398,13 @@ portal.get('/:id/documento', async (c) => {
     return c.json({ error: 'enlace_invalido' }, 404);
   }
 
-  const sesionRaw = await c.env.KV.get(CLAVE_KV_SESION_PORTAL(id));
-  let sesion: { exp: number; attempts: number } | null = null;
-  if (sesionRaw) {
-    try {
-      sesion = JSON.parse(sesionRaw);
-    } catch {
-      sesion = null;
-    }
-  }
-  if (!sesion || sesion.exp <= Math.floor(Date.now() / 1000)) {
+  const sesion = await leerYValidarSesionPortal(
+    c.env,
+    id,
+    claim,
+    c.req.header('X-Portal-Session') ?? null
+  );
+  if (!sesion) {
     return c.json({ ok: false, error: 'sesion_requerida' }, 401);
   }
 
@@ -317,6 +420,53 @@ portal.get('/:id/documento', async (c) => {
       );
     }
 
+    return c.json({ success: true, document });
+  } catch (error: any) {
+    logger.error('Error generando documento legal en portal', { id, error: error?.message });
+    return c.json(
+      { error: 'internal_error', message: 'No se pudo generar el documento legal' },
+      500
+    );
+  }
+});
+
+/**
+ * Alias de compatibilidad: GET /api/v1/portal/:id/document (nombre antiguo).
+ * Redirige a la misma lógica de /documento.
+ */
+portal.get('/:id/document', async (c) => {
+  const id = c.req.param('id');
+  if (!id) {
+    return c.json({ error: 'id_required' }, 400);
+  }
+
+  const token = c.req.query('token');
+  const claim = token ? await verificarTokenEnlacePago(c.env, token) : null;
+  if (!claim) {
+    return c.json({ error: 'enlace_invalido' }, 404);
+  }
+
+  const sesion = await leerYValidarSesionPortal(
+    c.env,
+    id,
+    claim,
+    c.req.header('X-Portal-Session') ?? null
+  );
+  if (!sesion) {
+    return c.json({ ok: false, error: 'sesion_requerida' }, 401);
+  }
+
+  try {
+    const document = await getDebtorLegalDocument(c.env, id, {
+      tenantId: claim.tenantId,
+      verified: true,
+    });
+    if (!document) {
+      return c.json(
+        { error: 'document_not_found', message: 'Documento legal no disponible para este folio' },
+        404
+      );
+    }
     return c.json({ success: true, document });
   } catch (error: any) {
     logger.error('Error generando documento legal en portal', { id, error: error?.message });

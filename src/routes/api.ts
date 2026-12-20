@@ -536,7 +536,7 @@ api.post('/cases/:id/reply', async (c) => {
 
   return c.json({
     ok: sendRes.ok,
-    message: sendRes,
+    message: resultado.message ?? sendRes,
     sanitized_body: veredicto.mensaje,
     violaciones: veredicto.violaciones,
   });

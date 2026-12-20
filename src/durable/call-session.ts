@@ -351,9 +351,6 @@ export class CallSessionDO {
       traceId: estado.traceId,
       cliente,
       legal: legalVoz,
-      legalVozHabilitado:
-        (this.env as unknown as Record<string, string | undefined>).SPIKE_VOZ_LEGAL_ENABLED ===
-        'true',
       alEvento: (evento) => {
         if (evento.tipo === 'fin_turno') {
           void this.acumulaTurno(evento.metricas);

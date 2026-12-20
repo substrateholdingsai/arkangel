@@ -1,12 +1,16 @@
 /**
  * Tokens firmados para el Portal de Autoservicio del Deudor.
  *
- * Enlaces de pago: HMAC-SHA256 sobre {tenantId, caseId, iat, expiracion}.
+ * Enlaces de pago: HMAC-SHA256 sobre el base64url del payload {tenantId, caseId, iat, expiracion}.
  * Máximo 7 días de vigencia. Fail-closed: sin token válido, no hay portal.
  *
- * Sesiones de verificación del titular: HMAC-SHA256 sobre {tenantId, caseId,
- * clientId, iat, expiracion} (30 min). Se persisten en KV y se consultan en
- * cada operación sensible (datos de pago, confirmación, documento).
+ * Sesiones de verificación del titular: HMAC-SHA256 sobre el base64url del payload
+ * {tenantId, caseId, clientId, iat, expiracion} (30 min). Se persisten en KV y se
+ * consultan en cada operación sensible (datos de pago, confirmación, documento).
+ *
+ * Formato del token: `${base64url(payload)}.${base64url(hmac)}`. Se firma y se
+ * verifica sobre la misma cadena (el base64url del payload). `safeCompare` se
+ * espera siempre: es async y una Promise sin await es siempre truthy.
  */
 
 import { safeCompare } from './crypto';
@@ -49,7 +53,8 @@ function base64UrlDecode(input: string): string {
   return new TextDecoder().decode(bytes);
 }
 
-async function hmacSha256Texto(texto: string, secret: string): Promise<string> {
+/** Devuelve solo la firma HMAC-SHA256 (base64url), nunca el texto. */
+async function hmacSha256Firma(texto: string, secret: string): Promise<string> {
   const key = await crypto.subtle.importKey(
     'raw',
     ENCODER.encode(secret),
@@ -58,11 +63,22 @@ async function hmacSha256Texto(texto: string, secret: string): Promise<string> {
     ['sign', 'verify']
   );
   const firma = await crypto.subtle.sign('HMAC', key, ENCODER.encode(texto));
-  return `${base64UrlEncode(texto)}.${base64UrlEncode(firma)}`;
+  return base64UrlEncode(firma);
 }
 
+/**
+ * Secreto para firmar enlaces y sesiones del portal.
+ *
+ * Fail-closed: sin PORTAL_ENLACE_SECRET el portal no opera. No hay respaldos
+ * con CHANNEL_CREDENTIALS_KEY ni cadenas fijas: eso permitiría falsificar tokens
+ * con claves que otros componentes conocen.
+ */
 export function obtenerSecretoPortal(env: Env): string {
-  return env.PORTAL_ENLACE_SECRET ?? env.CHANNEL_CREDENTIALS_KEY ?? 'portal-dev-cambio-en-produccion';
+  const secreto = env.PORTAL_ENLACE_SECRET;
+  if (!secreto) {
+    throw new Error('PORTAL_ENLACE_SECRET no configurado: el portal de autoservicio no puede operar.');
+  }
+  return secreto;
 }
 
 /**
@@ -83,9 +99,9 @@ export async function firmarTokenEnlacePago(
     iat: ahora,
     exp: ahora + expDias * 86400,
   };
-  const texto = JSON.stringify(payload);
-  const firma = await hmacSha256Texto(texto, obtenerSecretoPortal(env));
-  return `${base64UrlEncode(texto)}.${firma}`;
+  const textoB64 = base64UrlEncode(JSON.stringify(payload));
+  const firma = await hmacSha256Firma(textoB64, obtenerSecretoPortal(env));
+  return `${textoB64}.${firma}`;
 }
 
 /**
@@ -107,8 +123,8 @@ export async function verificarTokenEnlacePago(
   const ahora = Math.floor(Date.now() / 1000);
   if (payload.exp <= ahora) return null;
   if (payload.exp - payload.iat > MAX_DIAS_VIGENCIA_ENLACE * 86400) return null;
-  const firmaEsperada = await hmacSha256Texto(textoB64, obtenerSecretoPortal(env));
-  if (!safeCompare(firmaB64, firmaEsperada)) return null;
+  const firmaEsperada = await hmacSha256Firma(textoB64, obtenerSecretoPortal(env));
+  if (!(await safeCompare(firmaB64, firmaEsperada))) return null;
   return payload;
 }
 
@@ -124,9 +140,9 @@ export async function firmarTokenSesionPortal(
     iat: ahora,
     exp: ahora + Math.floor(TOKEN_SESION_TTL_MS / 1000),
   };
-  const texto = JSON.stringify(payload);
-  const firma = await hmacSha256Texto(texto, obtenerSecretoPortal(env));
-  return `${base64UrlEncode(texto)}.${firma}`;
+  const textoB64 = base64UrlEncode(JSON.stringify(payload));
+  const firma = await hmacSha256Firma(textoB64, obtenerSecretoPortal(env));
+  return `${textoB64}.${firma}`;
 }
 
 export async function verificarTokenSesionPortal(
@@ -145,10 +161,17 @@ export async function verificarTokenSesionPortal(
     return null;
   const ahora = Math.floor(Date.now() / 1000);
   if (payload.exp <= ahora) return null;
-  const firmaEsperada = await hmacSha256Texto(textoB64, obtenerSecretoPortal(env));
-  if (!safeCompare(firmaB64, firmaEsperada)) return null;
+  const firmaEsperada = await hmacSha256Firma(textoB64, obtenerSecretoPortal(env));
+  if (!(await safeCompare(firmaB64, firmaEsperada))) return null;
   return payload;
 }
 
 export const CLAVE_KV_SESION_PORTAL = (caseId: string) => `portal:sesion:${caseId}`;
 export const LIMITE_INTENTOS_CONFIRMACION = 5;
+
+export const LIMITE_INTENTOS_VERIFICACION = 5;
+export const VENTANA_VERIFICACION_MIN = 30;
+export const BLOQUEO_VERIFICACION_MIN = 60;
+
+export const CLAVE_KV_INTENTOS_VERIFICACION = (caseId: string) => `portal:verify_intentos:${caseId}`;
+export const CLAVE_KV_BLOQUEO_VERIFICACION = (caseId: string) => `portal:verify_bloqueo:${caseId}`;

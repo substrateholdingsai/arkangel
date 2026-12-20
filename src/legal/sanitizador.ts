@@ -86,24 +86,32 @@ export const PATRONES_DESVIO_PAGO: RegExp[] = [
   /\bfuera\s+de\s+la\s+app\b/gi,
 ];
 
-/** Conducta nueva del canal de comunicación: contenido de cobranza fuera de su canal. */
+/** Conducta nueva del canal de comunicación: contenido de cobranza fuera de su canal.
+ *
+ * Se detectan FRASES de cobranza (contexto de adeudo/pago de una deuda), no
+ * palabras sueltas, para no bloquear mensajes transaccionales legítimos como
+ * "tu saldo de puntos", "fecha de vencimiento de tu cupón" o "se deben recoger
+ * los envases".
+ */
 export const PATRONES_COBRANZA: RegExp[] = [
-  /\bsaldo\s+(?:pendiente|adeudado|total)\b/gi,
-  /\bsaldo\b/gi,
+  /\bsaldo\s+(?:pendiente|adeudado|total|deuda)\b/gi,
+  /\btiene\s+(?:un\s+)?saldo\b/gi,
+  /\bsaldo\s+(?:de\s+la\s+)?cuenta\b/gi,
   /\badeud(?:a|ado|ido)\b/gi,
   /\badeudo\b/gi,
+  /\btiene\s+una\s+deuda\b/gi,
+  /\bsu\s+deuda\b/gi,
+  /\bla\s+deuda\b/gi,
   /\bvencid(?:o|a)\b/gi,
-  /\bvencimiento\b/gi,
   /\bpago\s+pendiente\b/gi,
   /\bpendiente\s+de\s+pago\b/gi,
-  /\bliquid(?:ar|ación|ar\s+tu\s+deuda)\b/gi,
-  /\bcobr(?:a|ar)\b/gi,
+  /\bliquid(?:ar|ación)\b/gi,
   /\bcobranza\b/gi,
-  /\bdeuda\b/gi,
-  /\bdeben?\b/gi,
   /\bmonto\s+a\s+pagar\b/gi,
   /\bcuanto\s+debo\b/gi,
   /\bcuánto\s+debo\b/gi,
+  /\bdebe\s+pagar\b/gi,
+  /\btiene\s+que\s+pagar\b/gi,
 ];
 
 export function contieneCobranza(texto: string): string | null {

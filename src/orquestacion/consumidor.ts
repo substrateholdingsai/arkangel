@@ -83,7 +83,7 @@ export async function processCase(
   }
 
   // Casos terminales o bloqueados: no se envía.
-  if (['replied', 'promised', 'paid', 'failed'].includes(collectionCase.status)) {
+  if (['replied', 'promised', 'paid', 'failed', 'human'].includes(collectionCase.status)) {
     tracer.endSpan(log, { skipped: true, status: collectionCase.status });
     return;
   }
@@ -92,7 +92,9 @@ export async function processCase(
   // pausa (default 72 h). Transcurrida, el caso vuelve a 'human' y el
   // operador decide si se retoma.
   if (collectionCase.status === 'payment_reported') {
-    const pausaHoras = Number(process.env.PAUSA_PAGO_REPORTADO_H ?? 72);
+    const pausaHoras = Number(
+      (ctx.env as unknown as Record<string, string | undefined>).PAUSA_PAGO_REPORTADO_H ?? 72
+    );
     const desde = collectionCase.pagoReportadoAt ? new Date(collectionCase.pagoReportadoAt).getTime() : 0;
     const expirado = !desde || Date.now() - desde >= pausaHoras * 3600 * 1000;
     if (!expirado) {
@@ -222,6 +224,7 @@ export async function processCase(
         esRespuesta: false,
         perfil: 'cobranza',
         idempotencyKey: dedupeKey,
+        logsCrm: state.attempts ?? 0,
       });
 
       const veredicto = resultado.veredicto;
