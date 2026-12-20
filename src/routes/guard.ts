@@ -56,12 +56,19 @@ export async function exigePrincipalConScope(
     return { ok: false, response: c.json({ error: motivo }, resuelto.status ?? 401) };
   }
 
+  // Sin ninguna credencial el principal es anónimo: 401, nunca 403 de alcance.
+  if (resuelto.principal.kind === 'anonymous') {
+    return { ok: false, response: c.json({ error: 'unauthorized' }, 401) };
+  }
+
   const denegado = exigeScope(resuelto.principal, scope);
   if (denegado) return { ok: false, response: denegado };
+
+  c.set('principal', resuelto.principal);
 
   return {
     ok: true,
     principal: resuelto.principal,
     origen: resuelto.origen as OrigenPrincipal,
   };
-}
+};

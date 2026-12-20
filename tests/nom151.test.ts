@@ -176,6 +176,7 @@ function makeEnv(db: FakeNom151D1): Env {
     DB: db as unknown as D1Database,
     ENVIRONMENT: 'test',
     APP_URL: 'https://arkangel.arksystems.site',
+    NOM151_PUBLIC_VERIFY: 'true',
   } as unknown as Env;
 }
 
@@ -372,10 +373,14 @@ describe('Constancias de Notificación Digital NOM-151 (Sprint 12)', () => {
       expect(res.status).toBe(200);
 
       const body = (await res.json()) as any;
-      expect(body.success).toBe(true);
-      expect(body.valid).toBe(true);
       expect(body.folio).toBe(cert.certificateFolio);
-      expect(body.verificationDetails.digestMatches).toBe(true);
+      expect(body.fecha).toBe(cert.timestampUtc);
+      expect(body.digest).toBe(cert.messageDigestSha256);
+      expect(body.proveedor).toBe(cert.pscProvider);
+      expect(body.constanciaId).toBe(cert.pscConstanciaId);
+      // Sin constancia de PSC (ATEB), valid=false y mensaje informativo.
+      expect(body.valid).toBe(false);
+      expect(body.mensaje).toBe('evidencia interna, no constancia NOM-151');
     });
 
     it('GET /api/v1/nom151/:folio/document entrega el documento legal', async () => {
@@ -410,7 +415,8 @@ describe('Constancias de Notificación Digital NOM-151 (Sprint 12)', () => {
       const res = await app.request('/api/v1/nom151/NOM151-NO-EXISTE', {}, env);
       expect(res.status).toBe(404);
       const body = (await res.json()) as any;
-      expect(body.error).toBe('certificate_not_found');
+      expect(body.error.code).toBe('not_found');
+      expect(body.error.message).toBe('constancia_no_encontrada');
     });
   });
 });

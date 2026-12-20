@@ -7,43 +7,43 @@
 -- 1. Configurar identidad legal sintética en ambos despachos
 UPDATE tenants
 SET config_mode = 'db',
-    razon_social = 'Arkangel Cobranza Legal S.A.P.I. de C.V.',
-    condusef_registro = 'REDECO-2026-0042',
-    allowed_payment_domains = 'arksystems.site,pagos.arksystems.site',
+    razon_social = 'DEMO — Despacho Ficticio, S.A. de C.V.',
+    condusef_registro = 'DEMO-0000',
+    allowed_payment_domains = 'demo.arksystems.site',
     updated_at = datetime('now')
 WHERE id = 't_arkangel';
 
 UPDATE tenants
 SET config_mode = 'db',
-    razon_social = 'Ark Systems Cobranza S.A. de C.V.',
-    condusef_registro = 'REDECO-2026-0099',
-    allowed_payment_domains = 'arksystems.site,pagos.arksystems.site',
+    razon_social = 'DEMO — Despacho Ficticio 2, S.A. de C.V.',
+    condusef_registro = 'DEMO-0000',
+    allowed_payment_domains = 'demo.arksystems.site',
     updated_at = datetime('now')
 WHERE id = 't_ark_systems';
 
--- 2. Clientes sintéticos (t_arkangel)
+-- 2. Clientes sintéticos (t_arkangel) — datos de demostración, no reales
 INSERT OR REPLACE INTO clients (
   id, tenant_id, name, phone, email, curp,
   whatsapp_opt_in, sms_opt_in, email_opt_in, do_not_disturb, source, created_at, updated_at
 ) VALUES
-  ('cli_demo_01', 't_arkangel', 'Carlos Eduardo Mendoza Silva', '+525548901234', 'cmendoza@ejemplo.mx', 'MESC850412HDFRRL09', 1, 1, 1, 0, 'csv', datetime('now', '-2 hours'), datetime('now')),
-  ('cli_demo_02', 't_arkangel', 'Fernanda Guadalupe Ríos Ortega', '+525571234567', 'frios.ortega@ejemplo.mx', 'RIOF910823MDFNNS04', 1, 1, 1, 0, 'csv', datetime('now', '-2 hours'), datetime('now')),
-  ('cli_demo_03', 't_arkangel', 'Jorge Alberto Domínguez Treviño', '+528183456789', 'jdominguez@ejemplo.mx', 'DOTJ791105HNLTRJ02', 1, 1, 1, 0, 'csv', datetime('now', '-2 hours'), datetime('now')),
-  ('cli_demo_04', 't_arkangel', 'Patricia Elena Vázquez Lozano', '+523336789012', 'pvazquez@ejemplo.mx', 'VALP880219MJCVZR07', 1, 1, 1, 0, 'csv', datetime('now', '-2 hours'), datetime('now')),
-  ('cli_demo_05', 't_arkangel', 'Ricardo Sebastián Mora Pineda', '+525560987654', 'rmora.pineda@ejemplo.mx', 'MOPR940630HDFMPR01', 1, 1, 1, 0, 'csv', datetime('now', '-2 hours'), datetime('now')),
-  ('cli_demo_06', 't_arkangel', 'Gabriela Monserrat Herrera Cruz', '+525523456701', 'gherrera@ejemplo.mx', 'HECG871214MDFRRC05', 1, 1, 1, 0, 'csv', datetime('now', '-2 hours'), datetime('now'));
+  ('cli_demo_01', 't_arkangel', 'Juan Pérez Demo', '+525500000001', 'juan.perez@example.com', 'DEMO990101HDFRXX09', 1, 1, 1, 0, 'csv', datetime('now', '-2 hours'), datetime('now')),
+  ('cli_demo_02', 't_arkangel', 'María González Demo', '+525500000002', 'maria.gonzalez@example.com', 'DEMO910823MDFNXX04', 1, 1, 1, 0, 'csv', datetime('now', '-2 hours'), datetime('now')),
+  ('cli_demo_03', 't_arkangel', 'Carlos Ruiz Demo', '+523300000003', 'carlos.ruiz@example.com', 'DEMO791105HNLTRX02', 1, 1, 1, 0, 'csv', datetime('now', '-2 hours'), datetime('now')),
+  ('cli_demo_04', 't_arkangel', 'Ana Torres Demo', '+528100000004', 'ana.torres@example.com', 'DEMO880219MJCVZR07', 1, 1, 1, 0, 'csv', datetime('now', '-2 hours'), datetime('now')),
+  ('cli_demo_05', 't_arkangel', 'Luis Herrera Demo', '+525500000005', 'luis.herrera@example.com', 'DEMO940630HDFMXX01', 1, 1, 1, 0, 'csv', datetime('now', '-2 hours'), datetime('now')),
+  ('cli_demo_06', 't_arkangel', 'Elena Vargas Demo', '+528100000006', 'elena.vargas@example.com', 'DEMO871214MDFRRC05', 1, 1, 1, 0, 'csv', datetime('now', '-2 hours'), datetime('now'));
 
 -- 3. Contratos vigentes con CLABE autorizada y tasa anual pactada (Reglas 3.2, 4.2 y 8.1)
 DELETE FROM contracts WHERE id IN ('con_demo_01', 'con_demo_02', 'con_demo_03', 'con_demo_04', 'con_demo_05', 'con_demo_06');
 INSERT INTO contracts (
   id, tenant_id, client_id, monto_pactado_cents, tasa_pct, clabe, nombre_legal, condusef, created_at, updated_at
 ) VALUES
-  ('con_demo_01', 't_arkangel', 'cli_demo_01', 845000,  24.0, '646180157000000101', 'Arkangel Cobranza Legal S.A.P.I. de C.V.', 'REDECO-2026-0042', datetime('now', '-30 days'), datetime('now')),
-  ('con_demo_02', 't_arkangel', 'cli_demo_02', 1520000, 18.5, '646180157000000202', 'Arkangel Cobranza Legal S.A.P.I. de C.V.', 'REDECO-2026-0042', datetime('now', '-45 days'), datetime('now')),
-  ('con_demo_03', 't_arkangel', 'cli_demo_03', 390000,  24.0, '646180157000000303', 'Arkangel Cobranza Legal S.A.P.I. de C.V.', 'REDECO-2026-0042', datetime('now', '-20 days'), datetime('now')),
-  ('con_demo_04', 't_arkangel', 'cli_demo_04', 2150000, 16.0, '646180157000000404', 'Arkangel Cobranza Legal S.A.P.I. de C.V.', 'REDECO-2026-0042', datetime('now', '-60 days'), datetime('now')),
-  ('con_demo_05', 't_arkangel', 'cli_demo_05', 1240000, 20.0, '646180157000000505', 'Arkangel Cobranza Legal S.A.P.I. de C.V.', 'REDECO-2026-0042', datetime('now', '-35 days'), datetime('now')),
-  ('con_demo_06', 't_arkangel', 'cli_demo_06', 675000,  24.0, '646180157000000606', 'Arkangel Cobranza Legal S.A.P.I. de C.V.', 'REDECO-2026-0042', datetime('now', '-15 days'), datetime('now'));
+  ('con_demo_01', 't_arkangel', 'cli_demo_01', 845000,  24.0, '646180157000000101', 'DEMO — Despacho Ficticio, S.A. de C.V.', 'DEMO-0000', datetime('now', '-30 days'), datetime('now')),
+  ('con_demo_02', 't_arkangel', 'cli_demo_02', 1520000, 18.5, '646180157000000202', 'DEMO — Despacho Ficticio, S.A. de C.V.', 'DEMO-0000', datetime('now', '-45 days'), datetime('now')),
+  ('con_demo_03', 't_arkangel', 'cli_demo_03', 390000,  24.0, '646180157000000303', 'DEMO — Despacho Ficticio, S.A. de C.V.', 'DEMO-0000', datetime('now', '-20 days'), datetime('now')),
+  ('con_demo_04', 't_arkangel', 'cli_demo_04', 2150000, 16.0, '646180157000000404', 'DEMO — Despacho Ficticio, S.A. de C.V.', 'DEMO-0000', datetime('now', '-60 days'), datetime('now')),
+  ('con_demo_05', 't_arkangel', 'cli_demo_05', 1240000, 20.0, '646180157000000505', 'DEMO — Despacho Ficticio, S.A. de C.V.', 'DEMO-0000', datetime('now', '-35 days'), datetime('now')),
+  ('con_demo_06', 't_arkangel', 'cli_demo_06', 675000,  24.0, '646180157000000606', 'DEMO — Despacho Ficticio, S.A. de C.V.', 'DEMO-0000', datetime('now', '-15 days'), datetime('now'));
 
 -- 4. Deudas pendientes / pagadas
 DELETE FROM debts WHERE id IN ('deb_demo_01', 'deb_demo_02', 'deb_demo_03', 'deb_demo_04', 'deb_demo_05', 'deb_demo_06');
@@ -178,9 +178,9 @@ INSERT OR REPLACE INTO tenants (
   a2a_enabled, a2a_max_discount_pct, a2a_max_installments, a2a_min_down_payment_pct,
   is_default, created_at, updated_at
 ) VALUES (
-  'canaco_merida', 'canaco-merida', 'CANACO SERVYTUR Mérida', 'active', 'db',
-  'CÁMARA NACIONAL DE COMERCIO, SERVICIOS Y TURISMO DE MÉRIDA', 'CANACO-MERIDA-SIEM-2026',
-  'arksystems.site,pagos.arksystems.site,ledger.arksystems.site,socios.canacomerida.com.mx',
+  'canaco_merida', 'canaco-merida', 'DEMO — Cámara Ficticia, A.C.', 'active', 'db',
+  'DEMO — Cámara Ficticia, A.C.', 'DEMO-0000',
+  'demo.arksystems.site',
   'America/Merida', 8, 20, 2, 0, 0, 42, 24, 500000,
   'supervised', 200000, 0, 0, 1, 15, 3, 50, 0, datetime('now'), datetime('now')
 );

@@ -72,9 +72,6 @@ export const ProductTour: React.FC = () => {
               <Bot className="w-3.5 h-3.5" />
               <span>TELNYX WHATSAPP AI · CASO #8429</span>
             </span>
-            <span className="bg-emerald-950 text-emerald-300 px-2 py-0.5 rounded border border-emerald-800">
-              VERIFICADO META
-            </span>
           </div>
 
           <div className="bg-slate-800/80 p-3 rounded-lg border border-slate-700 text-slate-200">
@@ -106,7 +103,7 @@ export const ProductTour: React.FC = () => {
       description:
         'Cada mensaje incluye un enlace tokenizado único al Portal del Deudor. El acreditado puede revisar el desglose exacto de su adeudo, descargar el convenio formal, pagar con un toque vía SPEI o tarjeta, y recibir su carta finiquito sellada al instante.',
       highlights: [
-        'Acceso seguro sin contraseñas difíciles (token SHA-256 de un solo uso)',
+        'Acceso seguro con clave de sesión de corta duración',
         'Generación de CLABE interbancaria personalizada para transferencia inmediata',
         'Aumenta la recuperación hasta un 38% al eliminar la confrontación verbal',
       ],
@@ -137,7 +134,7 @@ export const ProductTour: React.FC = () => {
       title: 'Cuaderno Procesal Judicial & Carpeta SAT',
       subtitle: 'Todo listo para el abogado litigante en caso de insolvencia o negativa.',
       description:
-        'Cuando un caso agota la vía extrajudicial, Arkangel compila automáticamente el Cuaderno Procesal Mercantil conforme al Código de Comercio Art. 1298-A: demanda pre-llenada, bitácora cronológica inmutable, audios en Cloudflare R2 y constancias oficiales ASN.1 DER timbradas ante ATEB PSC.',
+        'Cuando un caso agota la vía extrajudicial, Arkangel compila automáticamente el Cuaderno Procesal Mercantil conforme al Código de Comercio Art. 1298-A: demanda pre-llenada, bitácora cronológica inmutable, audios en Cloudflare R2 y constancias oficiales ASN.1 DER generadas por el sistema.',
       highlights: [
         'Prueba plena admisible directamente por el Juez de Oralidad Mercantil',
         'Expediente de incobrabilidad para deducción fiscal ante el SAT (LISR Art. 27 Fracc. XV)',
@@ -159,8 +156,8 @@ export const ProductTour: React.FC = () => {
               <span className="text-emerald-400 font-bold">LISTO</span>
             </div>
             <div className="flex items-center justify-between p-2 rounded bg-slate-800/60 border border-slate-700">
-              <span className="text-slate-200">2. Constancia_NOM151_ATEB.asn1</span>
-              <span className="text-emerald-400 font-bold">TIMBRADA PSC</span>
+              <span className="text-slate-200">2. Constancia_NOM151.asn1</span>
+              <span className="text-emerald-400 font-bold">FIRMADA</span>
             </div>
             <div className="flex items-center justify-between p-2 rounded bg-slate-800/60 border border-slate-700">
               <span className="text-slate-200">3. Bitacora_Custodia_WORM.json</span>

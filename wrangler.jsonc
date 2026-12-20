@@ -28,6 +28,41 @@
     "APP_URL": "https://arkangel.arksystems.site",
     "SPIKE_VOZ_ENABLED": "false",
   },
+  "env": {
+    "sandbox": {
+      "vars": {
+        "ENVIRONMENT": "sandbox",
+        "AI_MODEL": "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+        "DEDUPE_WINDOW_HOURS": "24",
+        "RATE_LIMIT_RPM": "42",
+        "SEND_WINDOW_START": "8",
+        "SEND_WINDOW_END": "22",
+        "TZ": "America/Mexico_City",
+        "SCORE_AMOUNT_CEILING_CENTS": "200000",
+        "CRON_AUTO_FIRE": "false",
+        "DRY_RUN": "false",
+        "LEGAL_RAZON_SOCIAL": "DEMO — Despacho Ficticio, S.A. de C.V.",
+        "LEGAL_CONDUSEF_REGISTRO": "REDECO-DEMO-0000",
+        "ALLOWED_PAYMENT_DOMAINS": "demo.arksystems.site",
+        "MAX_CONTACTS_PER_DAY": "3",
+        "LEGAL_MONTO_TOLERANCIA_CENTS": "0",
+        "LEGAL_HORARIO_EN_RESPUESTAS": "false",
+        "ALEGRA_IVA_PCT": "16",
+        "RESEND_FROM_EMAIL": "Arkangel Demo <demo@example.com>",
+        "AUTH_FROM_EMAIL": "Arkangel Demo <no-reply@example.com>",
+        "APP_URL": "https://sandbox.arkangel.arksystems.site",
+        "SPIKE_VOZ_ENABLED": "false"
+      },
+      "d1_databases": [
+        {
+          "binding": "DB",
+          "database_name": "arkangel-cobranza-db-sandbox",
+          "database_id": "5955313e-eadd-4658-874c-3366c1d24c24",
+          "migrations_dir": "migrations"
+        }
+      ]
+    }
+  },
   "ai": { "binding": "AI" },
   "d1_databases": [
     {

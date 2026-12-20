@@ -39,8 +39,7 @@ export const SplineShieldHero: React.FC<SplineShieldHeroProps> = ({ splineUrl })
 
     const hashes = [
       'SHA-256: 4f8a9b1c7e2d...',
-      'NOM-151: ATEB-PSC-2026',
-      'RFC 3161 TSA: CENAM',
+      'NOM-151: constancia generada por el sistema',
       'CLOUDFLARE WORM R2',
       'TELNYX PSTN CARRIER',
       'C.COM ART 1298-A',
@@ -242,7 +241,7 @@ export const SplineShieldHero: React.FC<SplineShieldHeroProps> = ({ splineUrl })
 
           <div className="pointer-events-auto inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-slate-900/80 backdrop-blur-md border border-slate-700/60 text-xs font-mono text-slate-300">
             <Lock className="w-3.5 h-3.5 text-emerald-400" />
-            <span>ASN.1 DER · RFC 3161</span>
+            <span>ASN.1 DER</span>
           </div>
         </div>
 

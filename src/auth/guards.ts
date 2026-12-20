@@ -15,6 +15,7 @@
 
 import { safeCompare } from '../lib/crypto';
 import { logger } from '../lib/logger';
+import { logEventForTenant } from '../services/eventos';
 import { extractToken } from '../routes/auth';
 import { tenantRefDesdeRequest, type ReferenciaTenant } from '../tenancy/referencia';
 import { esErrorDeTablaFaltante, getTenantBySlug } from '../tenancy/repository';
@@ -198,6 +199,37 @@ export function exigeTenant(principal: Principal, tenantId: string): Response | 
 }
 
 /**
+ * ¿Siguen aceptándose los tokens de máquina globales (legado)?
+ *
+ * `LEGACY_MACHINE_TOKENS` vale 'true' por defecto. Cuando se apaga, ADMIN_TOKEN,
+ * INTAKE_TOKEN, GROK_BOT_TOKEN y ARKANGEL_API_KEY dejan de ser credenciales
+ * válidas: solo quedan las llaves de API por tenant y OAuth.
+ */
+function legacyTokensHabilitados(env: Env): boolean {
+  return (env.LEGACY_MACHINE_TOKENS ?? 'true') === 'true';
+}
+
+/**
+ * Registra el evento de deprecación por cada uso de un token de máquina global.
+ * Solo cuando el principal queda acotado a un tenant (hay a quién atribuirlo).
+ */
+async function registrarUsoLegacy(
+  env: Env,
+  tipo: string,
+  actorId: string,
+  tenantId: string | null
+): Promise<void> {
+  if (!tenantId) return;
+  try {
+    await logEventForTenant(env, tenantId, 'auth.token_legacy_deprecated', {
+      payload: { tipo, actorId, tenantId, motivo: 'Use una llave de API por tenant o OAuth 2.1.' },
+    });
+  } catch {
+    // La auditoría no puede tumbar la autenticación.
+  }
+}
+
+/**
  * Principal de un token de máquina.
  *
  * El admin de plataforma es el único actor con alcance transversal. Los
@@ -211,23 +243,36 @@ async function principalDeTokenDeMaquina(
   const token = extractToken(request);
   if (!token) return null;
 
+  if (!legacyTokensHabilitados(env)) {
+    logger.warn('Tokens de máquina globales deshabilitados (LEGACY_MACHINE_TOKENS=false)', {
+      tieneToken: true,
+    });
+    return null;
+  }
+
   if (await safeCompare(token, env.ADMIN_TOKEN)) {
+    await registrarUsoLegacy(env, 'admin-token', 'admin-token', null);
     return { principal: platformPrincipal('admin-token'), origen: 'token', tenantId: null };
   }
 
   const ref = tenantRefDesdeRequest(request);
 
   if (await safeCompare(token, env.INTAKE_TOKEN)) {
-    return principalDeServicio(env, ref, 'intake-token', 'service_ingest');
+    const res = await principalDeServicio(env, ref, 'intake-token', 'service_ingest');
+    await registrarUsoLegacy(env, 'intake-token', res.principal.actorId, res.principal.tenantId);
+    return res;
   }
 
-   const arkangelApiKey = (env as unknown as { ARKANGEL_API_KEY?: string }).ARKANGEL_API_KEY;
+  const arkangelApiKey = (env as unknown as { ARKANGEL_API_KEY?: string }).ARKANGEL_API_KEY;
   if (arkangelApiKey && (await safeCompare(token, arkangelApiKey))) {
+    await registrarUsoLegacy(env, 'arkangel-api-key', 'internal-service', null);
     return { principal: platformPrincipal('internal-service'), origen: 'token', tenantId: null };
   }
 
   if (env.GROK_BOT_TOKEN && (await safeCompare(token, env.GROK_BOT_TOKEN))) {
-    return principalDeServicio(env, ref, 'agent-token', 'service_agent');
+    const res = await principalDeServicio(env, ref, 'agent-token', 'service_agent');
+    await registrarUsoLegacy(env, 'grok-bot-token', res.principal.actorId, res.principal.tenantId);
+    return res;
   }
 
   logger.warn('Credencial de máquina no reconocida: la petición se rechaza', {

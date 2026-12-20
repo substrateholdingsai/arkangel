@@ -10,11 +10,15 @@ import { authenticateRequest, type AuthVars } from './auth/middleware';
 import type { CobranzaQueueMessage, ContabilidadRetryMessage, Env } from './types/env';
 import { api } from './routes/api';
 import { agent } from './routes/agent';
+import { apiKeys } from './routes/apiKeys';
 import { autenticacion } from './routes/autenticacion';
 import { contabilidad } from './routes/contabilidad';
 import { health } from './routes/health';
 import { ingest } from './routes/ingest';
 import { webhooks } from './routes/webhooks';
+import { webhooksOut } from './routes/webhooksOut';
+import { openapi } from './routes/openapi';
+import { logEventForTenant } from './services/eventos';
 import { consumeBatch } from './orquestacion/consumidor';
 import { handleScheduled } from './cron/manana';
 import { handleContabilidadDaily } from './cron/contabilidadDaily';
@@ -27,6 +31,8 @@ import { CampaignRunnerDO } from './durable/campaign-runner';
 import { TrunkGovernorDO } from './durable/trunk-governor';
 import { spike } from './routes/spike';
 import { a2a } from './routes/a2a';
+import { mcp } from './routes/mcp';
+import { oauth } from './routes/oauth';
 import { portal } from './routes/portal';
 import { nom151 } from './routes/nom151';
 import { hermes } from './routes/hermes';
@@ -101,6 +107,27 @@ app.use('/api/*', async (c, next) => {
 // (ingesta, agente) se autentican con token, no con sesión.
 app.use('/api/v1/*', authenticateRequest);
 
+// Auditoría de uso de llaves de API por tenant: cada petición autenticada
+// con una llave queda registrada (llave, ruta, resultado).
+app.use('/api/v1/*', async (c, next) => {
+  await next();
+  const principal = c.get('principal');
+  if (principal?.kind === 'apikey' && principal.tenantId) {
+    try {
+      await logEventForTenant(c.env, principal.tenantId, 'api_key.use', {
+        payload: {
+          keyId: principal.actorId,
+          path: c.req.path,
+          method: c.req.method,
+          resultado: c.res.status < 400 ? 'ok' : 'error',
+        },
+      });
+    } catch {
+      // La auditoría no puede tumbar la petición.
+    }
+  }
+});
+
 app.route('/api/auth', autenticacion);
 app.route('/api/v1', health);
 app.route('/api/v1', ingest);
@@ -108,17 +135,70 @@ app.route('/api/v1', api);
 app.route('/api/v1', agent);
 app.route('/api/v1', contabilidad);
 app.route('/api/v1/a2a', a2a);
+app.route('/api/v1/keys', apiKeys);
 app.route('/api/v1/portal', portal);
 app.route('/api/v1/nom151', nom151);
 app.route('/api/v1/hermes', hermes);
 app.route('/api/v1', comunicacion);
+app.route('/api/v1/mcp', mcp);
 app.route('/webhooks', webhooks);
+app.route('/api/v1/webhooks/endpoints', webhooksOut);
+app.route('/', oauth);
+app.use('/api/v1/openapi.json', openapi as any);
+app.get('/llms.txt', (c) =>
+  c.text(
+    `# Arkangel Cobranza — documentación para máquinas
+
+OpenAPI: {APP_URL}/api/v1/openapi.json
+MCP de operador (Streamable HTTP, solo lectura): {APP_URL}/api/v1/mcp
+OAuth 2.1 (servidor de autorización): {APP_URL}/.well-known/oauth-authorization-server
+Recurso protegido (MCP Authorization): {APP_URL}/.well-known/oauth-protected-resource/metadata
+
+Sistema de falla cerrada: sin credencial válida, 401. Sin datos legales del tenant, no se envía nada.
+`
+    .replace(/\{APP_URL\}/g, c.env.APP_URL ?? 'https://arkangel.arksystems.site'),
+    200,
+    { 'content-type': 'text/plain; charset=utf-8' }
+  )
+);
+
+// Aviso de Privacidad, Términos y Seguridad: texto desde archivos del repo.
+// Si el archivo no existe, la ruta muestra "En preparación".
+const AVISOS: Record<string, string> = {
+  '/privacidad': '/privacidad.txt',
+  '/terminos': '/terminos.txt',
+  '/seguridad': '/seguridad.txt',
+};
+for (const [ruta, asset] of Object.entries(AVISOS)) {
+  app.get(ruta, async (c) => {
+    const url = new URL(asset, c.req.url);
+    const res = await c.env.ASSETS.fetch(url);
+    if (res.status === 404) {
+      return c.text('En preparación', 200, { 'content-type': 'text/plain; charset=utf-8' });
+    }
+    return res;
+  });
+}
+
+// Cualquier ruta bajo /api/, /webhooks/ o /.well-known/ que no coincida con
+// un endpoint registrado devuelve 404 JSON: nunca el HTML de la SPA.
+app.all('/api/*', (c) =>
+  c.json({ error: { code: 'not_found', message: 'endpoint_no_existente' } }, 404)
+);
+app.all('/webhooks/*', (c) =>
+  c.json({ error: { code: 'not_found', message: 'endpoint_no_existente' } }, 404)
+);
+app.all('/.well-known/*', (c) =>
+  c.json({ error: { code: 'not_found', message: 'endpoint_no_existente' } }, 404)
+);
 
 // Spike de voz (EXPERIMENTAL). Las rutas responden 404 mientras
 // SPIKE_VOZ_ENABLED no sea 'true' (ver src/routes/spike.ts).
 app.route('/spike', spike);
 
-app.notFound((c) => c.json({ error: 'not_found' }, 404));
+app.notFound((c) =>
+  c.json({ error: { code: 'not_found', message: 'endpoint_no_existente' } }, 404)
+);
 
 /** SPA: sirve el dashboard compilado y cae a index.html en rutas de cliente. */
 app.all('*', async (c) => {

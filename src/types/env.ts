@@ -34,10 +34,17 @@ export interface Env {
   // ── Tokens de acceso (no son secretos de proveedor, pero sí protegidos) ──
   ADMIN_TOKEN: string;
   INTAKE_TOKEN: string;
+  /** Llave de plataforma (legado, se retira en favor de llaves por tenant + OAuth). */
+  ARKANGEL_API_KEY?: string;
+  /** Cuando 'true' (por defecto) acepta ADMIN_TOKEN, INTAKE_TOKEN, GROK_BOT_TOKEN y ARKANGEL_API_KEY. */
+  LEGACY_MACHINE_TOKENS?: string;
   /** Clave maestra para cifrar las credenciales de canal en reposo (AES-GCM). */
   CHANNEL_CREDENTIALS_KEY: string;
   /** Secreto para firmar enlaces y sesiones del portal de autoservicio del deudor. */
   PORTAL_ENLACE_SECRET?: string;
+
+  /** Verificador público NOM-151 (GET /api/v1/nom151/:folio y /:folio/document). Apagado por defecto. */
+  NOM151_PUBLIC_VERIFY?: string;
   /** Cuando 'true' permite leer filas legacy aún en texto plano (transición). */
   ALLOW_PLAINTEXT_CHANNEL_CREDENTIALS?: string;
   GROK_BOT_TOKEN?: string;

@@ -11,6 +11,8 @@
  */
 
 import { logger } from '../lib/logger';
+import { esSandbox } from '../lib/env';
+import { firmarWebhook } from '../services/webhooksOut';
 import type { Env } from '../types/env';
 
 export interface ArkLedgerPaymentWebhookPayload {
@@ -50,12 +52,23 @@ export async function notifyArkLedgerPayment(
     metodo: payload.metodo || 'spei_1click',
   };
 
+  const cuerpo = JSON.stringify(bodyData);
+
+  // En sandbox no hay red de canales, pase lo que pase.
+  if (esSandbox(env)) {
+    logger.info('SANDBOX: webhook a ark-ledger sin red', { tenantId, rfc: rfcClean });
+    return { ok: true, status: 200, data: { sandbox: true } };
+  }
+
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
   };
 
   if (env.ARKANGEL_WEBHOOK_SECRET) {
     headers['Authorization'] = `Bearer ${env.ARKANGEL_WEBHOOK_SECRET}`;
+    // Se mantiene el Bearer compartido mientras ark-ledger no valide la firma;
+    // la firma HMAC-SHA256 se añade ya para cuando lo haga.
+    headers['Arkangel-Signature'] = await firmarWebhook(env.ARKANGEL_WEBHOOK_SECRET, cuerpo);
   }
 
   // 1. Intento vía Service Binding de Cloudflare Workers (latencia cero Worker-to-Worker)
@@ -66,7 +79,7 @@ export async function notifyArkLedgerPayment(
         {
           method: 'POST',
           headers,
-          body: JSON.stringify(bodyData),
+          body: cuerpo,
         }
       );
 

@@ -13,7 +13,7 @@
 
 import { resolverPrincipal, type OrigenPrincipal } from '../auth/guards';
 import { getCookie, SESSION_COOKIE } from '../auth/native';
-import { platformPrincipal, type Principal } from '../auth/principal';
+import { platformPrincipal, anonymousPrincipal, type Principal } from '../auth/principal';
 import type { InboundMessage } from '../channels/types';
 import { logger } from '../lib/logger';
 import { extractToken } from '../routes/auth';
@@ -246,7 +246,7 @@ export async function resolveTenantContextDeRequest(
     ? { principal: opts.principal, origen: opts.origen ?? origenInferido(request) }
     : await resolverPrincipal(env, request);
 
-  const principal = resuelto?.principal ?? platformPrincipal();
+  const principal = resuelto?.principal ?? anonymousPrincipal();
   const ctx = await resolveTenantContext(env, { ...ref, principal });
 
   // Una plataforma que opera sobre un tenant concreto es una impersonación:

@@ -8,7 +8,7 @@
 
 import { scopesForRole, type Role, type Scope } from './scopes';
 
-export type PrincipalKind = 'platform' | 'user' | 'apikey';
+export type PrincipalKind = 'platform' | 'user' | 'apikey' | 'oauth' | 'anonymous';
 
 export interface Principal {
   kind: PrincipalKind;
@@ -28,6 +28,17 @@ export function platformPrincipal(actorId = 'platform'): Principal {
     tenantId: null,
     role: 'platform_admin',
     scopes: scopesForRole('platform_admin'),
+  };
+}
+
+/** Principal anónimo: petición sin ninguna credencial, sin scopes ni tenant. */
+export function anonymousPrincipal(actorId = 'anonymous'): Principal {
+  return {
+    kind: 'anonymous',
+    actorId,
+    tenantId: null,
+    role: 'viewer',
+    scopes: new Set<Scope>(),
   };
 }
 

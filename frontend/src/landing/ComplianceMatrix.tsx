@@ -20,7 +20,7 @@ const COMPLIANCE_DATA: ComplianceItem[] = [
     law: 'NOM-151-SCFI-2016',
     name: 'Constancias de Conservación de Mensajes de Datos y TSA',
     summary:
-      'Emisión automatizada de constancias digitales en formato oficial ASN.1 DER / PKCS#7 a través de ATEB Servicios PSC (acreditado por la Secretaría de Economía) y sellos de tiempo RFC 3161 sincronizados con el Centro Nacional de Metrología (CENAM).',
+      'Emisión automatizada de constancias de conservación de mensajes de datos con resumen criptográfico SHA-256 y sello de tiempo RFC 3161, verificables de forma independiente; bitácora de custodia inmutable en la plataforma.',
     traditionalRisk:
       'Capturas de pantalla de WhatsApp o correos sin firma son desechadas de inmediato por jueces mercantiles por vulnerabilidad a edición digital o falta de cadena de custodia.',
     arkangelGuarantee:
@@ -115,7 +115,7 @@ export const ComplianceMatrix: React.FC = () => {
             <span>Arquitectura Diseñada para la Legislación Mexicana</span>
           </div>
           <h2 className="text-3xl sm:text-4xl font-extrabold tracking-tight text-white">
-            El Escudo Normativo de Arkangel: Cero Contingencias Legales
+            El Escudo Normativo de Arkangel
           </h2>
           <p className="mt-4 text-base sm:text-lg text-slate-300">
             A diferencia de herramientas extranjeras o bots improvisados, cada línea de código de
@@ -199,7 +199,7 @@ export const ComplianceMatrix: React.FC = () => {
               <div className="p-4 rounded-xl bg-emerald-950/25 border border-emerald-500/40">
                 <div className="flex items-center gap-2 text-emerald-400 font-semibold text-xs uppercase tracking-wider mb-2">
                   <CheckCircle className="w-4 h-4 text-emerald-400" />
-                  <span>Garantía Legal Arkangel</span>
+                  <span>Compromiso Legal Arkangel</span>
                 </div>
                 <p className="text-xs sm:text-sm text-emerald-100/95 leading-relaxed">
                   {activeItem.arkangelGuarantee}

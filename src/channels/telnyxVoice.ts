@@ -3,6 +3,7 @@
 import { fetchJson } from '../lib/http';
 import { logger } from '../lib/logger';
 import { normalizePhone } from '../lib/phone';
+import { esSandbox } from '../lib/env';
 import { findClientByContact, findOpenCase } from '../services/clientes';
 import { logEvent } from '../services/eventos';
 import { recordMessage } from '../services/mensajes';
@@ -13,6 +14,7 @@ import { configLegal } from '../legal/config';
 import { evaluarMensaje } from '../legal/motor';
 import { resolveTenantContext } from '../tenancy/context';
 import { liberarCanalTroncal, reportarSaturacionTroncal } from '../durable/trunk-governor';
+import { isDryRun } from './types';
 import type { Env } from '../types/env';
 
 export interface TelnyxCallConfig {
@@ -144,6 +146,17 @@ export async function dialCall(
       'Telnyx Voice: Faltan credenciales requeridas (TELNYX_API_KEY o TELNYX_FROM_NUMBER)'
     );
     return { ok: false, error: 'Credenciales de Telnyx Voice no configuradas' };
+  }
+
+  // Dry-run del tenant y entorno sandbox: no se hace red de voz.
+  if (isDryRun(env, false) || esSandbox(env)) {
+    logger.info(esSandbox(env) ? 'SANDBOX: voz sin red' : 'DRY_RUN voz omitido', {
+      to: params.to,
+    });
+    return {
+      ok: true,
+      callControlId: `dry_run_${crypto.randomUUID().replace(/-/g, '').slice(0, 16)}`,
+    };
   }
 
   const connectionId = params.connectionId ?? config.connectionId;

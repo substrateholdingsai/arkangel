@@ -27,6 +27,7 @@ import {
 import { generateCaseJudicialDocket, renderJudicialDocketHtml } from '../services/judicialDocket';
 import { verifyWormChain } from '../services/custodyWorm';
 import { resolverPrincipalDetallado } from '../auth/guards';
+import { errorNotFound } from '../lib/error';
 import type { Env } from '../types/env';
 import type { AuthVars } from '../auth/middleware';
 
@@ -174,36 +175,39 @@ nom151.get('/:folio', async (c) => {
     return c.json({ error: 'folio_required', message: 'Folio NOM-151 requerido' }, 400);
   }
 
+  // El verificador público está apagado por defecto (NOM151_PUBLIC_VERIFY).
+  // Solo se enciende cuando el tenant tiene constancias de PSC (ATEB).
+  if (c.env.NOM151_PUBLIC_VERIFY !== 'true') {
+    return errorNotFound('verificador_publico_desactivado');
+  }
+
   try {
     const verification = await getNom151CertificateByFolio(c.env, folio);
     if (!verification) {
-      return c.json(
-        {
-          error: 'certificate_not_found',
-          message: 'Constancia NOM-151 no localizada. Verifique el folio.',
-        },
-        404
-      );
+      return errorNotFound('constancia_no_encontrada');
     }
 
-    // Protección de secreto bancario y financiero: el endpoint público expone
-    // la prueba matemática de integridad, pero resguarda el texto original de terceros
-    const publicCertificate = {
-      ...verification.certificate,
-      messageContent: '[CONFIDENCIAL — VERIFICABLE MEDIANTE DIGEST SHA-256]',
-    };
+    const cert = verification.certificate;
+    const esConstanciaPSC = cert.pscProvider === 'ateb_psc';
 
-    return c.json({
-      success: true,
-      valid: verification.valid,
+    // Respuesta mínima: folio, fecha, digest, proveedor, id de constancia del PSC, valid.
+    // valid = true solo si hay constancia de PSC; las internas no son constancia NOM-151.
+    const cuerpo: Record<string, unknown> = {
       folio: verification.folio,
-      certificate: publicCertificate,
-      verificationDetails: verification.verificationDetails,
-    });
+      fecha: cert.timestampUtc,
+      digest: cert.messageDigestSha256,
+      proveedor: cert.pscProvider,
+      constanciaId: cert.pscConstanciaId,
+      valid: esConstanciaPSC && verification.valid,
+    };
+    if (!esConstanciaPSC) {
+      cuerpo.mensaje = 'evidencia interna, no constancia NOM-151';
+    }
+    return c.json(cuerpo);
   } catch (error: any) {
     logger.error('Error verificando constancia NOM-151', { folio, error: error?.message });
     return c.json(
-      { error: 'internal_error', message: 'No se pudo verificar la constancia NOM-151' },
+      { error: { code: 'internal_error', message: 'No se pudo verificar la constancia NOM-151' } },
       500
     );
   }
@@ -219,20 +223,21 @@ nom151.get('/:folio/document', async (c) => {
     return c.json({ error: 'folio_required', message: 'Folio NOM-151 requerido' }, 400);
   }
 
+  if (c.env.NOM151_PUBLIC_VERIFY !== 'true') {
+    return errorNotFound('verificador_publico_desactivado');
+  }
+
   try {
     const doc = await generateNom151PrintableDocument(c.env, folio);
     if (!doc) {
-      return c.json(
-        { error: 'certificate_not_found', message: 'Documento legal no encontrado' },
-        404
-      );
+      return errorNotFound('documento_no_encontrado');
     }
 
     return c.json({ success: true, document: doc });
   } catch (error: any) {
     logger.error('Error generando documento NOM-151', { folio, error: error?.message });
     return c.json(
-      { error: 'internal_error', message: 'No se pudo generar el documento NOM-151' },
+      { error: { code: 'internal_error', message: 'No se pudo generar el documento NOM-151' } },
       500
     );
   }

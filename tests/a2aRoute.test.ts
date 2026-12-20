@@ -1,6 +1,7 @@
 import { Hono } from 'hono';
 import { describe, expect, it } from 'vitest';
 import { a2a } from '../src/routes/a2a';
+import { firmarTokenSesionPortal } from '../src/lib/portal-token';
 import type { AuthVars } from '../src/auth/middleware';
 import type { Env } from '../src/types/env';
 
@@ -169,15 +170,26 @@ class FakeRouteD1 {
 function createTestApp(db: FakeRouteD1) {
   const app = new Hono<{ Bindings: Env; Variables: AuthVars }>();
   app.route('/api/v1/a2a', a2a);
+  const env = {
+    DB: db as any,
+    ADMIN_TOKEN: 'adm_sec',
+    INTAKE_TOKEN: 'int_sec',
+    GROK_BOT_TOKEN: 'grk_sec',
+    PORTAL_ENLACE_SECRET: 'test-secret-route',
+    KV: {
+      get: async () => null,
+      put: async () => undefined,
+      delete: async () => undefined,
+    },
+  } as any;
   return {
-    fetch: (req: Request) =>
-      app.fetch(req, {
-        DB: db as any,
-        ADMIN_TOKEN: 'adm_sec',
-        INTAKE_TOKEN: 'int_sec',
-        GROK_BOT_TOKEN: 'grk_sec',
-      } as any),
+    fetch: (req: Request) => app.fetch(req, env),
+    env,
   };
+}
+
+async function tokenDeSesionParaCaso(env: any, caseId: string): Promise<string> {
+  return firmarTokenSesionPortal(env, { tenantId: 't_arkangel', caseId, clientId: 'cli_500' });
 }
 
 describe('Rutas HTTP y MCP Protocolo A2A (/api/v1/a2a)', () => {
@@ -222,10 +234,12 @@ describe('Rutas HTTP y MCP Protocolo A2A (/api/v1/a2a)', () => {
   it('GET /terms/:caseId devuelve opciones de negociación autorizadas', async () => {
     const db = new FakeRouteD1();
     const app = createTestApp(db);
+    const token = await tokenDeSesionParaCaso(app.env, 'cas_500');
 
     const res = await app.fetch(
       new Request('http://localhost/api/v1/a2a/terms/cas_500', {
         method: 'GET',
+        headers: { Authorization: `Bearer ${token}` },
       })
     );
 
@@ -239,12 +253,16 @@ describe('Rutas HTTP y MCP Protocolo A2A (/api/v1/a2a)', () => {
   it('POST /negotiate formaliza acuerdo cuando la oferta del agente es viable', async () => {
     const db = new FakeRouteD1();
     const app = createTestApp(db);
+    const token = await tokenDeSesionParaCaso(app.env, 'cas_500');
 
     // Mínimo aceptable $13,000. El agente ofrece $14,000 en 1 pago.
     const res = await app.fetch(
       new Request('http://localhost/api/v1/a2a/negotiate', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
         body: JSON.stringify({
           caseId: 'cas_500',
           proposedAmountCents: 1400000,
@@ -266,12 +284,16 @@ describe('Rutas HTTP y MCP Protocolo A2A (/api/v1/a2a)', () => {
   it('POST /negotiate devuelve contraoferta matemática si la propuesta está por debajo del umbral', async () => {
     const db = new FakeRouteD1();
     const app = createTestApp(db);
+    const token = await tokenDeSesionParaCaso(app.env, 'cas_500');
 
     // El agente propone pagar $5,000 MXN en una deuda de $20,000 (75% de descuento, fuera de política).
     const res = await app.fetch(
       new Request('http://localhost/api/v1/a2a/negotiate', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
         body: JSON.stringify({
           caseId: 'cas_500',
           proposedAmountCents: 500000,
@@ -347,29 +369,33 @@ describe('Rutas HTTP y MCP Protocolo A2A (/api/v1/a2a)', () => {
     });
 
     it('tools/call ejecuta arkangel_a2a_submit_offer generando el convenio', async () => {
-      const db = new FakeRouteD1();
-      const app = createTestApp(db);
+    const db = new FakeRouteD1();
+    const app = createTestApp(db);
+    const token = await tokenDeSesionParaCaso(app.env, 'cas_500');
 
-      const res = await app.fetch(
-        new Request('http://localhost/api/v1/a2a/mcp', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            jsonrpc: '2.0',
-            id: 3,
-            method: 'tools/call',
-            params: {
-              name: 'arkangel_a2a_submit_offer',
-              arguments: {
-                caseId: 'cas_500',
-                proposedAmountCents: 1500000,
-                installments: 1,
-                agentId: 'openai-custom-gpts',
-              },
+    const res = await app.fetch(
+      new Request('http://localhost/api/v1/a2a/mcp', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 3,
+          method: 'tools/call',
+          params: {
+            name: 'arkangel_a2a_submit_offer',
+            arguments: {
+              caseId: 'cas_500',
+              proposedAmountCents: 1500000,
+              installments: 1,
+              agentId: 'openai-custom-gpts',
             },
-          }),
-        })
-      );
+          },
+        }),
+      })
+    );
 
       expect(res.status).toBe(200);
       const json = (await res.json()) as any;

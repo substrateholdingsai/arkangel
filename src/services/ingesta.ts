@@ -53,7 +53,7 @@ export async function ingestRows(
   let skipped = 0;
 
   for (const row of rows) {
-    const phone = normalizePhone(row.telefono);
+    const phone = normalizePhone(row.telefono, { env: ctx.env });
     if (!phone) {
       skipped++;
       continue;

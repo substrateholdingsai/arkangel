@@ -9,6 +9,13 @@ import { newId, nowIso } from './db';
 import { logger } from '../lib/logger';
 import { recordPromise } from './promesas';
 import { getContractByClient } from './contratos';
+import type { Env } from '../types/env';
+import {
+  firmarTokenSesionPortal,
+  LIMITE_INTENTOS_VERIFICACION,
+  VENTANA_VERIFICACION_MIN,
+  BLOQUEO_VERIFICACION_MIN,
+} from '../lib/portal-token';
 import type { TenantContext } from '../tenancy/types';
 import type {
   A2AAuthChallenge,
@@ -71,7 +78,7 @@ interface AgreementRow {
 }
 
 /**
- * Enmascara un nombre completo para protección de datos personales ante terceros (CONDUSEF 4.1/4.2).
+ * Enmascara un nombre completo para protección de datos personales ante terceros.
  * Ejemplo: "Juan Carlos Pérez" -> "J*** C***** P****"
  */
 export function maskName(fullName: string): string {
@@ -86,13 +93,94 @@ export function maskName(fullName: string): string {
     .join(' ');
 }
 
+const LIMITE_INTENTOS_AUTH_A2A = LIMITE_INTENTOS_VERIFICACION;
+const VENTANA_AUTH_A2A_MIN = VENTANA_VERIFICACION_MIN;
+const BLOQUEO_AUTH_A2A_MIN = BLOQUEO_VERIFICACION_MIN;
+
+export const CLAVE_KV_AUTH_INTENTOS = (caseId: string) => `a2a:auth_intentos:${caseId}`;
+export const CLAVE_KV_AUTH_INTENTOS_IP = (ip: string) => `a2a:auth_intentos_ip:${ip}`;
+export const CLAVE_KV_AUTH_BLOQUEO = (caseId: string) => `a2a:auth_bloqueo:${caseId}`;
+
+export class A2aDeshabilitadoError extends Error {
+  constructor() {
+    super('La negociación automatizada A2A no está habilitada para este despacho.');
+    this.name = 'A2aDeshabilitadoError';
+  }
+}
+
 /**
- * Genera un token efímero de sesión de 15 minutos para el agente autenticado.
+ * Límite de intentos de autenticación A2A por caso y por IP.
+ *
+ * Máximo 5 intentos fallidos por caso y por IP en una ventana de 30 minutos;
+ * al alcanzarse se bloquea la verificación del caso durante 60 minutos.
+ * Sigue el mismo patrón de KV que el portal de autoservicio.
  */
-function generateSessionToken(tenantId: string, caseId: string): string {
-  const timestamp = Date.now();
-  const raw = `${tenantId}:${caseId}:${timestamp}`;
-  return 'a2a_tok_' + btoa(raw).replace(/=/g, '');
+export async function verificarLimiteAuthA2A(
+  env: Env,
+  caseId: string,
+  ip: string
+): Promise<{ ok: true } | { ok: false; retryIn: number }> {
+  const ahora = Math.floor(Date.now() / 1000);
+
+  const bloqueoRaw = await env.KV.get(CLAVE_KV_AUTH_BLOQUEO(caseId));
+  if (bloqueoRaw) {
+    try {
+      const bloqueo = JSON.parse(bloqueoRaw);
+      if (bloqueo.exp > ahora) {
+        return { ok: false, retryIn: bloqueo.exp - ahora };
+      }
+      await env.KV.delete(CLAVE_KV_AUTH_BLOQUEO(caseId));
+    } catch {
+      await env.KV.delete(CLAVE_KV_AUTH_BLOQUEO(caseId));
+    }
+  }
+
+  const consumir = async (clave: string) => {
+    const raw = await env.KV.get(clave);
+    let intentos = 0;
+    if (raw) {
+      try {
+        intentos = JSON.parse(raw).intentos ?? 0;
+      } catch {
+        intentos = 0;
+      }
+    }
+    intentos += 1;
+    await env.KV.put(
+      clave,
+      JSON.stringify({ intentos, exp: ahora + VENTANA_AUTH_A2A_MIN * 60 }),
+      { expirationTtl: VENTANA_AUTH_A2A_MIN * 60 }
+    );
+    return intentos;
+  };
+
+  const [intentosCaso, intentosIp] = await Promise.all([
+    consumir(CLAVE_KV_AUTH_INTENTOS(caseId)),
+    consumir(CLAVE_KV_AUTH_INTENTOS_IP(ip)),
+  ]);
+
+  if (intentosCaso >= LIMITE_INTENTOS_AUTH_A2A || intentosIp >= LIMITE_INTENTOS_AUTH_A2A) {
+    await env.KV.put(
+      CLAVE_KV_AUTH_BLOQUEO(caseId),
+      JSON.stringify({ exp: ahora + BLOQUEO_AUTH_A2A_MIN * 60 }),
+      { expirationTtl: BLOQUEO_AUTH_A2A_MIN * 60 }
+    );
+    return { ok: false, retryIn: BLOQUEO_AUTH_A2A_MIN * 60 };
+  }
+  return { ok: true };
+}
+
+/**
+ * Genera un token de sesión corto (HMAC, tenant + caso + expiración ≤ 30 min)
+ * reutilizando la firma del portal de autoservicio.
+ */
+async function generarTokenSesionA2A(
+  env: Env,
+  tenantId: string,
+  caseId: string,
+  clientId: string
+): Promise<string> {
+  return firmarTokenSesionPortal(env, { tenantId, caseId, clientId });
 }
 
 /**
@@ -101,10 +189,24 @@ function generateSessionToken(tenantId: string, caseId: string): string {
  */
 export async function verifyDebtorIdentity(
   ctx: TenantContext,
-  challenge: A2AAuthChallenge
+  challenge: A2AAuthChallenge,
+  ip?: string
 ): Promise<A2AAuthResult> {
   if (!challenge.caseId) {
     return { verified: false, error: 'case_not_found' };
+  }
+
+  if (ip) {
+    const limitado = await verificarLimiteAuthA2A(ctx.env, challenge.caseId, ip);
+    if (!limitado.ok) {
+      logger.warn('Límite de intentos A2A alcanzado', {
+        caseId: challenge.caseId,
+        tenantId: ctx.tenantId,
+        ip,
+        retryIn: limitado.retryIn,
+      });
+      return { verified: false, error: 'rate_limited' };
+    }
   }
 
   const caseRow = await ctx.env.DB.prepare(
@@ -114,6 +216,10 @@ export async function verifyDebtorIdentity(
     .first<CaseRow>();
 
   if (!caseRow) {
+    if (ip) {
+      // El intento se contó antes de saber si el caso existe para no filtrar
+      // qué casos son válidos mediante el agotamiento del límite.
+    }
     return { verified: false, error: 'case_not_found' };
   }
 
@@ -178,9 +284,14 @@ export async function verifyDebtorIdentity(
     return { verified: false, error: 'auth_failed' };
   }
 
-  // Autenticación exitosa -> Construir el resumen seguro
+  // Autenticación exitosa -> Construir el resumen seguro y emitir sesión corta (≤ 30 min)
   const summary = await getA2ASettlementTerms(ctx, caseRow.id);
-  const sessionToken = generateSessionToken(ctx.tenantId, caseRow.id);
+  const sessionToken = await generarTokenSesionA2A(
+    ctx.env,
+    ctx.tenantId,
+    caseRow.id,
+    clientRow.id
+  );
 
   return {
     verified: true,
@@ -212,7 +323,11 @@ export async function getA2ASettlementTerms(
     .bind(ctx.tenantId)
     .first<TenantRow>();
 
-  const maxDiscountPct = tenantRow?.a2a_max_discount_pct ?? 30;
+  if (!tenantRow || (tenantRow.a2a_enabled ?? 0) !== 1) {
+    throw new A2aDeshabilitadoError();
+  }
+
+  const maxDiscountPct = tenantRow.a2a_max_discount_pct ?? 0;
   const maxInstallments = tenantRow?.a2a_max_installments ?? 3;
   const totalDebtCents = caseRow.amount_cents;
 
@@ -306,7 +421,7 @@ export async function evaluateA2AOffer(
     .bind(ctx.tenantId)
     .first<TenantRow>();
 
-  const isEnabled = (tenantRow?.a2a_enabled ?? 1) === 1;
+  const isEnabled = (tenantRow?.a2a_enabled ?? 0) === 1;
   if (!isEnabled) {
     return {
       accepted: false,
@@ -316,7 +431,7 @@ export async function evaluateA2AOffer(
   }
 
   const totalDebtCents = caseRow.amount_cents;
-  const maxDiscountPct = tenantRow?.a2a_max_discount_pct ?? 30;
+  const maxDiscountPct = tenantRow?.a2a_max_discount_pct ?? 0;
   const maxInstallmentsAllowed = tenantRow?.a2a_max_installments ?? 3;
 
   const installments = Math.max(1, Math.min(offer.installments ?? 1, 12));

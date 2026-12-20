@@ -1,6 +1,7 @@
 // Resend API (email) — https://resend.com/docs/api-reference
 import { fetchJson } from '../lib/http';
 import { logger } from '../lib/logger';
+import { esSandbox } from '../lib/env';
 import type { Env } from '../types/env';
 import {
   isDryRun,
@@ -149,6 +150,12 @@ export async function sendResendEmail(env: Env, params: SendParams): Promise<Sen
       status: 'failed',
       error: 'Email no configurado para el tenant: falta api_key o from_email en tenant_channels',
     };
+  }
+
+  // En sandbox ningún adapter de canal hace red, pase lo que pase.
+  if (esSandbox(env)) {
+    logger.info('SANDBOX: red de canal desactivada', { channel: 'email', to: params.to, caseId: params.caseId });
+    return { ok: true, channel: 'email', providerId: `sandbox_${params.caseId ?? 'sin_ref'}`, status: 'sent' };
   }
 
   if (isDryRun(env, params.dryRun)) {

@@ -8,7 +8,6 @@ import {
   CheckCircle2,
   HelpCircle,
   LogIn,
-  Lock,
 } from 'lucide-react';
 import { SplineShieldHero } from './SplineShieldHero';
 import { ComplianceMatrix } from './ComplianceMatrix';
@@ -27,7 +26,6 @@ interface LandingPageProps {
 
 export const LandingPage: React.FC<LandingPageProps> = ({
   onGoToApp,
-  onGoToVerify,
   isAuthenticated,
 }) => {
   const [whitepaperOpen, setWhitepaperOpen] = useState(false);
@@ -36,11 +34,11 @@ export const LandingPage: React.FC<LandingPageProps> = ({
   const faqs = [
     {
       q: '¿Cómo garantiza Arkangel que las gestiones tengan validez ante un Juez Mercantil?',
-      a: 'A diferencia de simples capturas de pantalla que carecen de valor probatorio, cada notificación por WhatsApp, SMS y llamada telefónica es procesada con un resumen criptográfico SHA-256 e integrada al WebService de ATEB Servicios PSC (acreditado por la Secretaría de Economía). Se emite una constancia NOM-151-SCFI-2016 en formato ASN.1 DER y una estampa de tiempo RFC 3161 sincronizada con el CENAM, lo que otorga Prueba Plena Judicial indiscutible conforme al Art. 1298-A del Código de Comercio.',
+      a: 'A diferencia de simples capturas de pantalla que carecen de valor probatorio, cada notificación por WhatsApp, SMS y llamada telefónica es procesada con un resumen criptográfico SHA-256 e integrada en la bitácora de evidencia de la plataforma, lo que permite probar la integridad del mensaje en caso de controversia.',
     },
     {
       q: '¿Qué pasa si el servicio del PSC o la red presentan una interrupción momentánea?',
-      a: 'Arkangel cuenta con arquitectura dual-engine con protocolo de resiliencia "failover": si ATEB presenta una interrupción o agotas saldo de timbres, Arkangel activa de inmediato el Modo B (Presuntivo). Sella la evidencia en la bitácora inmutable WORM de Cloudflare R2 y la encola para timbrado posterior automático ante ATEB en cuanto se normalice la conexión. La cobranza nunca se detiene.',
+      a: 'Arkangel cuenta con arquitectura dual-engine con protocolo de resiliencia "failover": si el servicio de constancias presenta una interrupción, Arkangel activa de inmediato el Modo B (Presuntivo). Sella la evidencia en la bitácora inmutable WORM de Cloudflare R2 y la encola para procesamiento posterior automático en cuanto se normalice la conexión. La cobranza nunca se detiene.',
     },
     {
       q: '¿Por qué Telnyx directo en vez de revendedores de telefonía o WhatsApp?',
@@ -139,17 +137,13 @@ export const LandingPage: React.FC<LandingPageProps> = ({
               <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-full bg-slate-900/90 border border-emerald-500/30 text-emerald-400 text-xs font-semibold tracking-wide shadow-md">
                 <span className="flex h-2 w-2 rounded-full bg-emerald-400 animate-pulse" />
                 <span>
-                  NOM-151 ACREDITADA · CONDUSEF COMPLIANT · CLOUDFLARE EDGE · TELNYX TIER-1
+                  CONDUSEF COMPLIANT · CLOUDFLARE EDGE · TELNYX TIER-1
                 </span>
               </div>
 
               {/* Main Headline */}
               <h1 className="text-4xl sm:text-5xl lg:text-6xl font-extrabold text-white tracking-tight leading-[1.12]">
-                Cobranza Inteligente que{' '}
-                <span className="text-transparent bg-clip-text bg-gradient-to-r from-emerald-400 via-emerald-300 to-teal-200">
-                  Cumple la Ley al 100%
-                </span>
-                .
+                Cobranza Inteligente con <span className="text-emerald-400">respaldo legal</span>.
               </h1>
 
               {/* Subtitle */}
@@ -164,7 +158,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2 text-xs sm:text-sm text-slate-300">
                 <div className="flex items-center gap-2">
                   <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
-                  <span>Constancias NOM-151 y TSA vía ATEB PSC</span>
+                  <span>Constancias NOM-151 con sello de tiempo criptográfico</span>
                 </div>
                 <div className="flex items-center gap-2">
                   <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
@@ -216,11 +210,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
           <div className="text-center text-xs font-mono font-semibold text-slate-400 uppercase tracking-widest mb-6">
             Infraestructura y Cumplimiento Normativo Respaldado por Líderes de la Industria
           </div>
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-6 items-center justify-items-center opacity-85">
-            <div className="flex flex-col items-center gap-1 text-center">
-              <div className="text-sm font-bold text-white font-mono">ATEB SERVICIOS PSC</div>
-              <div className="text-[11px] text-emerald-400">NOM-151 Acreditado por SE</div>
-            </div>
+          <div className="grid grid-cols-2 sm:grid-cols-3 gap-6 items-center justify-items-center opacity-85">
 
             <div className="flex flex-col items-center gap-1 text-center">
               <div className="text-sm font-bold text-white font-mono">CLOUDFLARE EDGE</div>
@@ -303,7 +293,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
             DESPLIEGUE INMEDIATO EN LA NUBE
           </span>
           <h2 className="text-3xl sm:text-4xl lg:text-5xl font-extrabold text-white mt-4 tracking-tight">
-            Comienza a Cobrar con Blindaje Legal y Cero Riesgo Regulatorio
+            Comienza a Cobrar con Blindaje Legal
           </h2>
           <p className="mt-4 text-base sm:text-lg text-slate-300 max-w-2xl mx-auto">
             Únete a los despachos, bancos y fintechs en México que ya protegen su reputación,
@@ -343,7 +333,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
               con estricto apego a las leyes y normas mexicanas.
             </p>
             <div className="font-mono text-[11px] text-emerald-400">
-              SISTEMAS OPERATIVOS · SLA 99.99%
+              SISTEMAS OPERATIVOS
             </div>
           </div>
 
@@ -370,7 +360,6 @@ export const LandingPage: React.FC<LandingPageProps> = ({
               <li>Cloudflare R2 (Bóveda WORM 10 Años)</li>
               <li>Telnyx Call Control v2 (PSTN Carrier)</li>
               <li>Telnyx WhatsApp Business API</li>
-              <li>ATEB Servicios PSC (Proveedor Oficial)</li>
               <li>Workers AI (Llama 3.3 70B Instruct)</li>
             </ul>
           </div>
@@ -393,24 +382,11 @@ export const LandingPage: React.FC<LandingPageProps> = ({
               <li>
                 <button
                   type="button"
-                  onClick={() => {
-                    const sampleFolio = prompt('Ingresa el Folio NOM-151 a verificar:');
-                    if (sampleFolio && onGoToVerify) onGoToVerify(sampleFolio);
-                  }}
-                  className="text-slate-300 hover:text-emerald-400 transition-colors flex items-center gap-1.5"
-                >
-                  <Lock className="w-3.5 h-3.5 text-emerald-400" />
-                  <span>Verificador Público NOM-151</span>
-                </button>
-              </li>
-              <li>
-                <button
-                  type="button"
                   onClick={() => setWhitepaperOpen(true)}
                   className="text-slate-300 hover:text-emerald-400 transition-colors flex items-center gap-1.5"
                 >
                   <FileText className="w-3.5 h-3.5 text-emerald-400" />
-                  <span>Descargar Anexo Técnico y Comercial</span>
+                  <span>Ver anexo técnico</span>
                 </button>
               </li>
             </ul>
@@ -422,11 +398,9 @@ export const LandingPage: React.FC<LandingPageProps> = ({
             © {new Date().getFullYear()} Arkangel LegalTech Platform. Todos los derechos reservados.
           </div>
           <div className="flex gap-4">
-            <span className="hover:text-slate-300 cursor-pointer">
-              Aviso de Privacidad (LFPDPPP)
-            </span>
-            <span className="hover:text-slate-300 cursor-pointer">Términos de Servicio</span>
-            <span className="hover:text-slate-300 cursor-pointer">Seguridad de la Información</span>
+            <a href="/privacidad" className="hover:text-slate-300">Aviso de Privacidad</a>
+            <a href="/terminos" className="hover:text-slate-300">Términos de Servicio</a>
+            <a href="/seguridad" className="hover:text-slate-300">Seguridad de la Información</a>
           </div>
         </div>
       </footer>

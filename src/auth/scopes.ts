@@ -42,6 +42,7 @@ export const SCOPES = [
   // Administración del tenant
   'keys:manage',
   'users:manage',
+  'webhooks:manage',
   // Servicios
   'ingest:write',
   'agent:read',
@@ -87,6 +88,7 @@ const TENANT_SCOPES = [
   'accounting:sync',
   'keys:manage',
   'users:manage',
+  'webhooks:manage',
   'ingest:write',
   'agent:read',
   'agent:decide',

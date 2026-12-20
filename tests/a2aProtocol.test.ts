@@ -212,7 +212,7 @@ function makeContext(db: FakeA2AD1): TenantContext {
     } as any,
     channels: {} as any,
     principal: { kind: 'platform' } as any,
-    env: { DB: db as any } as any,
+    env: { DB: db as any, PORTAL_ENLACE_SECRET: 'test-secret-a2a' } as any,
   };
 }
 
@@ -257,7 +257,9 @@ describe('Protocolo A2A (Agent-to-Agent Collections & Negotiation)', () => {
       const ctx = makeContext(db);
       const res = await verifyDebtorIdentity(ctx, { caseId: 'cas_100', pin: '4321' });
       expect(res.verified).toBe(true);
-      expect(res.sessionToken).toContain('a2a_tok_');
+      expect(res.sessionToken).toBeDefined();
+      expect(typeof res.sessionToken!).toBe('string');
+      expect(res.sessionToken!.length).toBeGreaterThan(0);
       expect(res.debtorSummary?.totalDebtCents).toBe(1000000);
       expect(res.debtorSummary?.maskedName).toBe('R****** G**** B******');
       expect(res.debtorSummary?.creditor.razonSocial).toBe('Cobranza Arkangel S.A. de C.V.');

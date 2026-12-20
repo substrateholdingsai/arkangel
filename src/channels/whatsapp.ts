@@ -2,6 +2,7 @@
 import { bytesToHex, timingSafeEqual } from '../lib/crypto';
 import { fetchJson } from '../lib/http';
 import { logger } from '../lib/logger';
+import { esSandbox } from '../lib/env';
 import type { Env } from '../types/env';
 import { parseTelnyxPayload } from './telnyx';
 import {
@@ -276,6 +277,17 @@ export async function sendWhatsApp(env: Env, params: SendParams): Promise<SendRe
       channel: 'whatsapp',
       status: 'failed',
       error: 'WhatsApp no configurado para el tenant: falta api_key/token o from_number en tenant_channels',
+    };
+  }
+
+  // En sandbox ningún adapter de canal hace red, pase lo que pase.
+  if (esSandbox(env)) {
+    logger.info('SANDBOX: red de canal desactivada', { channel: 'whatsapp', to: params.to, caseId: params.caseId });
+    return {
+      ok: true,
+      channel: 'whatsapp',
+      providerId: `sandbox_${envioRef(params)}`,
+      status: 'sent',
     };
   }
 

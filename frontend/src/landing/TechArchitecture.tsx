@@ -22,7 +22,7 @@ export const TechArchitecture: React.FC = () => {
             <span>Infraestructura de Grado Financiero</span>
           </div>
           <h2 className="text-3xl sm:text-4xl font-extrabold tracking-tight text-white">
-            Potenciado por Gigantes Globales: Cloudflare + Telnyx + ATEB PSC
+            Potenciado por Gigantes Globales: Cloudflare + Telnyx
           </h2>
           <p className="mt-4 text-base sm:text-lg text-slate-400">
             Trasladamos la robustez, seguridad bancaria y capacidad de escala de los líderes
@@ -98,7 +98,7 @@ export const TechArchitecture: React.FC = () => {
             </div>
 
             <div className="mt-6 pt-4 border-t border-slate-800/80 flex items-center justify-between text-xs text-slate-400 font-mono">
-              <span>SLA DE DISPONIBILIDAD: 99.99%</span>
+              <span>DISPONIBILIDAD EN EDGE</span>
               <span className="text-blue-400">LATENCIA CDMX &lt; 25MS</span>
             </div>
           </div>
@@ -187,7 +187,7 @@ export const TechArchitecture: React.FC = () => {
             </div>
             <div>
               <div className="text-sm font-bold text-white">
-                Conector Oficial ATEB Servicios PSC (Dual-Engine)
+                Procesamiento de constancias (Dual-Engine)
               </div>
               <div className="text-xs text-slate-400">
                 Timbrado instantáneo ante la Secretaría de Economía con protocolo automático de
@@ -196,9 +196,9 @@ export const TechArchitecture: React.FC = () => {
             </div>
           </div>
           <div className="flex items-center gap-2 shrink-0">
-            <span className="text-xs font-mono bg-emerald-950 text-emerald-300 border border-emerald-800 px-3 py-1 rounded-full">
-              RFC 3161 TSA · CENAM
-            </span>
+              <span className="text-xs font-mono bg-emerald-950 text-emerald-300 border border-emerald-800 px-3 py-1 rounded-full">
+                Firma criptográfica SHA-256
+              </span>
             <span className="text-xs font-mono bg-blue-950 text-blue-300 border border-blue-800 px-3 py-1 rounded-full">
               TLS 1.3 · HSTS
             </span>

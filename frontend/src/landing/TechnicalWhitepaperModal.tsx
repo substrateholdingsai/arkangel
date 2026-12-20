@@ -30,7 +30,7 @@ export const TechnicalWhitepaperModal: React.FC<TechnicalWhitepaperModalProps> =
                 Anexo Técnico, Auditoría de Calidad y Dictamen Legal
               </h3>
               <p className="text-xs text-slate-400 font-mono">
-                Arkangel LegalTech Platform · Versión 1.0.1 (Auditoría ATEB PSC / CISO)
+                Arkangel LegalTech Platform · Versión 1.0.1 (CISO)
               </p>
             </div>
           </div>
@@ -81,7 +81,7 @@ export const TechnicalWhitepaperModal: React.FC<TechnicalWhitepaperModalProps> =
             }`}
           >
             <Lock className="w-4 h-4" />
-            <span>Esquemas y Alianza ATEB PSC</span>
+            <span>Esquemas de Evidencia</span>
           </button>
         </div>
 
@@ -135,15 +135,14 @@ export const TechnicalWhitepaperModal: React.FC<TechnicalWhitepaperModalProps> =
                 </div>
                 <ul className="list-disc pl-5 space-y-1 text-xs text-slate-300">
                   <li>
-                    <strong>Modo A (Pleno Oficial):</strong> Timbrado instantáneo en línea vía
-                    WebService ATEB Servicios PSC (acreditado por la Secretaría de Economía).
+                    <strong>Modo A (Pleno Oficial):</strong> Timbrado instantáneo en línea vía el
+                    servicio de constancias acreditado.
                   </li>
                   <li>
-                    <strong>Modo B (Failover Preventivo):</strong> Si el WebService de ATEB presenta
-                    una desconexión temporal, Arkangel sella la gestión en su motor interno con hash
-                    SHA-256, resguarda la evidencia en WORM y la timbra de forma automática ante
-                    ATEB en cuanto se restablezca la conexión.{' '}
-                    <em>La operación de cobro nunca se detiene.</em>
+                    <strong>Modo B (Failover Preventivo):</strong> Si el servicio de constancias
+                    presenta una desconexión temporal, Arkangel sella la gestión en su motor interno
+                    con hash SHA-256, resguarda la evidencia en WORM y la timbra de forma automática
+                    en cuanto se restablezca la conexión. La operación de cobro nunca se detiene.
                   </li>
                 </ul>
               </div>
@@ -178,7 +177,7 @@ export const TechnicalWhitepaperModal: React.FC<TechnicalWhitepaperModalProps> =
                     Disposiciones CONDUSEF / REDECO:
                   </span>
                   <div className="text-xs text-slate-300 mt-1">
-                    Garantía absoluta de contacto únicamente entre las 08:00 y las 22:00 horas CDMX.
+                    Ventana de contacto únicamente entre las 08:00 y las 22:00 horas CDMX.
                     Supresión total de lenguaje amenazante o cobranza a referencias personales.
                   </div>
                 </div>
@@ -201,12 +200,11 @@ export const TechnicalWhitepaperModal: React.FC<TechnicalWhitepaperModalProps> =
             <div className="space-y-4">
               <h4 className="text-base font-bold text-white">Modelos de Contratación y Alianzas</h4>
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
-                <div className="p-4 rounded-xl bg-slate-950 border border-emerald-500/30">
-                  <div className="font-bold text-white text-sm mb-1">Alianza ATEB PSC</div>
-                  <div className="text-slate-400 mb-2">Canal Oficial</div>
+                <div className="p-4 rounded-xl bg-slate-950 border border-slate-800">
+                  <div className="font-bold text-white text-sm mb-1">Constancias NOM-151</div>
+                  <div className="text-slate-400 mb-2">Incluido en el plan</div>
                   <p className="text-slate-300">
-                    Consumo directo de timbres oficiales NOM-151 y RFC 3161 TSA facturados por ATEB
-                    con suscripción SaaS de Arkangel.
+                    Emisión de constancias con sello de tiempo y bitácora de custodia para cada notificación.
                   </p>
                 </div>
 
@@ -234,9 +232,6 @@ export const TechnicalWhitepaperModal: React.FC<TechnicalWhitepaperModalProps> =
 
         {/* Modal Footer */}
         <div className="flex items-center justify-between p-4 border-t border-slate-800 bg-slate-950">
-          <div className="text-xs text-slate-500 font-mono">
-            HASH AUDITORÍA: e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
-          </div>
           <button
             type="button"
             onClick={onClose}

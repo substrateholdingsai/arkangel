@@ -15,7 +15,7 @@ export interface A2AAuthChallenge {
 
 export interface A2AAuthResult {
   verified: boolean;
-  error?: 'case_not_found' | 'auth_failed' | 'missing_challenge' | 'account_closed';
+  error?: 'case_not_found' | 'auth_failed' | 'missing_challenge' | 'account_closed' | 'rate_limited';
   debtorSummary?: A2ADebtorSummary;
   /** Token de sesión efímero de negociación (15 min) */
   sessionToken?: string;

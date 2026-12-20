@@ -18,6 +18,7 @@ import type { Context, MiddlewareHandler } from 'hono';
 import { tenantRefDesdeRequest } from '../tenancy/referencia';
 import type { Env } from '../types/env';
 import { validateSession, type NativeSession } from './native';
+import type { Principal } from './principal';
 
 /** Variables que el middleware deja en el contexto de Hono. */
 export interface AuthVars {
@@ -27,6 +28,8 @@ export interface AuthVars {
    * sesión; objeto = la sesión del usuario.
    */
   sesionNativa: NativeSession | null | undefined;
+  /** Principal resuelto por una guardia de ruta (guard.ts). */
+  principal?: Principal;
 }
 
 /** Contexto de Hono con los bindings del Worker y la sesión resuelta. */

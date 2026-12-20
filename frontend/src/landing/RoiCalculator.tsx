@@ -17,10 +17,10 @@ export const RoiCalculator: React.FC = () => {
   // Operational hours saved (avg 18 mins per traditional debtor touch vs 1.5 mins automated)
   const hoursSavedPerMonth = Math.round((debtorsCount * 16.5) / 60);
 
-  // Legal protection value (avoidance of at least 1 severe CONDUSEF/REDECO complaint or fine, min fine $65,000 MXN)
+  // Legal protection value (avoidance of at least 1 severe CONDUSEF/REDECO complaint or fine)
   const legalProtectionScore = Math.min(1600000, Math.max(120000, debtorsCount * 450));
 
-  // Fiscal deduction shield (30% ISR corporate rate on uncollected accounts with proof of exhaustion)
+  // Fiscal deduction shield (ISR on uncollected accounts with proof of exhaustion)
   const uncollectedBalance = portfolioAmount - arkangelRecoveryMXN;
   const fiscalShieldMXN = uncollectedBalance * 0.3;
 

@@ -191,14 +191,19 @@ export async function issueNom151Certificate(
   // 2. Cálculo de Digest SHA-256 del contenido exacto notificado
   const messageDigestSha256 = await sha256Hex(input.messageContent.trim());
 
-  // 3. Generación de folio único estandarizado
+  // 3. Generación de folio único estandarizado (crypto.getRandomValues, nunca Math.random)
   const cleanTenant = ctx.tenantId.replace(/^t_/, '').toUpperCase();
-  const randomSuffix = Math.random().toString(36).substring(2, 8).toUpperCase();
+  const randomBytes = crypto.getRandomValues(new Uint8Array(6));
+  const randomSuffix = Array.from(randomBytes, (b) => b.toString(16).padStart(2, '0')).join('').toUpperCase();
   const certificateFolio = `ARK-NOM151-${cleanTenant}-${Date.now().toString(36).toUpperCase()}-${randomSuffix}`;
 
-  // 4. Cadena Original normalizada
-  const razonSocial = ctx.tenant?.razon_social || 'Entidad Acreedora Autorizada';
-  const condusefRegistro = ctx.tenant?.condusef_registro || 'REDECO-REGULADO';
+  // 4. Cadena Original normalizada. La identidad legal es del tenant: sin
+  //    razón social ni CONDUSEF configurados, la emisión falla (sin defaults).
+  const razonSocial = ctx.tenant?.razon_social;
+  const condusefRegistro = ctx.tenant?.condusef_registro;
+  if (!razonSocial || !condusefRegistro) {
+    throw new Error('nom151_identidad_legal_requerida: configure razon_social y condusef_registro del tenant antes de emitir constancias.');
+  }
 
   const cadenaOriginal = buildCadenaOriginal({
     folio: certificateFolio,
@@ -479,6 +484,10 @@ export async function generateNom151PrintableDocument(
   )
     .bind(cert.tenantId)
     .first<{ razon_social: string; condusef_registro: string }>();
+
+  if (!tenantRow || !tenantRow.razon_social || !tenantRow.condusef_registro) {
+    throw new Error('nom151_identidad_legal_requerida: el tenant no tiene identidad legal configurada.');
+  }
 
   const titulosPorTipo: Record<Nom151TipoNotificacion, string> = {
     requerimiento_pago: 'CONSTANCIA DE NOTIFICACIÓN DE REQUERIMIENTO FORMAL DE PAGO',

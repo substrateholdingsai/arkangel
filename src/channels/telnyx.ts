@@ -1,6 +1,7 @@
 // Telnyx Messaging API (SMS) — https://developers.telnyx.com/docs/messaging
 import { fetchJson } from '../lib/http';
 import { logger } from '../lib/logger';
+import { esSandbox } from '../lib/env';
 import type { Env } from '../types/env';
 import {
   isDryRun,
@@ -167,6 +168,12 @@ export function parseTelnyxPayload(payload: unknown): ParsedInbound {
 }
 
 export async function sendTelnyxSms(env: Env, params: SendParams): Promise<SendResult> {
+  // En sandbox ningún adapter de canal hace red, pase lo que pase.
+  if (esSandbox(env)) {
+    logger.info('SANDBOX: red de canal desactivada', { channel: 'sms', to: params.to, caseId: params.caseId });
+    return { ok: true, channel: 'sms', providerId: `sandbox_${params.caseId ?? 'sin_ref'}`, status: 'sent' };
+  }
+
   // Fail-closed: solo credenciales propias del tenant, sin fallback a
   // TELNYX_API_KEY / TELNYX_MESSAGING_PROFILE_ID / TELNYX_FROM_NUMBER.
   const sms = params.credentials?.sms;

@@ -1,8 +1,25 @@
 // Normalización de teléfonos orchestration (MX por defecto).
 
+import type { Env } from '../types/env';
+
 export function digitsOnly(raw: string | null | undefined): string {
   if (!raw) return '';
   return raw.replace(/\D/g, '');
+}
+
+/**
+ * Números obviamente ficticios (datos de demostración):
+ *   · seis o más ceros seguidos,
+ *   · los diez dígitos nacionales todos iguales,
+ *   · línea nacional que empieza con 0000.
+ *
+ * Dentro de sandbox se aceptan; fuera de sandbox el normalizador los rechaza
+ * (devuelve null) para que ningún dato de demo salga por un canal real.
+ */
+export function esNumeroDeDemo(digits: string): boolean {
+  if (/0{6,}/.test(digits)) return true;
+  const nacional = digits.length > 10 ? digits.slice(-10) : digits;
+  return /^0{4}/.test(nacional) || /^(.)\1{9}$/.test(nacional);
 }
 
 /**
@@ -11,8 +28,14 @@ export function digitsOnly(raw: string | null | undefined): string {
  *  - 52 + 1 + 10 -> +52 (quita el "1" de móvil de larga distancia)
  *  - 11 dígitos empezando con 1 -> +52
  *  - ya en E.164 (+52...) -> se respeta
+ *
+ * Cuando se pasa `env` y el número es de demostración, fuera de sandbox se
+ * rechaza (null); en sandbox se devuelve normalizado.
  */
-export function normalizePhone(raw: string | null | undefined): string | null {
+export function normalizePhone(
+  raw: string | null | undefined,
+  opts?: { env?: Env }
+): string | null {
   if (!raw) return null;
 
   let digits = digitsOnly(raw);
@@ -34,7 +57,13 @@ export function normalizePhone(raw: string | null | undefined): string | null {
   }
 
   if (digits.length < 10) return null;
-  return `+${digits}`;
+  const resultado = `+${digits}`;
+
+  if (esNumeroDeDemo(digits)) {
+    if (opts?.env?.ENVIRONMENT === 'sandbox') return resultado;
+    return null;
+  }
+  return resultado;
 }
 
 export function maskPhone(raw: string | null | undefined): string {
