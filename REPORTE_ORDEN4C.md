@@ -95,3 +95,5 @@ Límites conocidos (no dependen de nosotros):
 ## Observación fuera de alcance (no se tocó)
 
 `GET` y `POST /api/v1/nom151/psc/settings` y las demás rutas de `nom151` solo exigen un principal válido, no un scope. Por ejemplo, una llave de API con `cases:read` podría sobrescribir las credenciales de ATEB PSC. Queda documentado en el OpenAPI sin `x-required-scope`. Propongo corregirlo en la Orden 5: `legal:config` para escribir y `legal:read` para leer.
+
+**Resuelto en la Orden 4d:** las 7 rutas exigen scope (`legal:config`, `legal:read`, `legal:evidence`). Ver `src/routes/nom151.ts` y `tests/scopesRutas.test.ts`.

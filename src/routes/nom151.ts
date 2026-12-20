@@ -7,11 +7,18 @@
  * 2. Endpoints protegidos para consulta y emisión de constancias dentro del expediente del caso.
  * 3. Endpoints para configuración del PSC (ATEB) por tenant.
  * 4. Endpoints para generación y visualización imprimible del Expediente Judicial / Materialidad Fiscal.
+ *
+ * Scopes (cada ruta autenticada usa exigePrincipalConScope + tenantContextDeRequest):
+ *   GET/POST /psc/settings                      legal:config   (credenciales del PSC)
+ *   GET      /cases/:caseId                     legal:read
+ *   GET      /cases/:caseId/docket[/printable]  legal:evidence
+ *   GET      /cases/:caseId/worm-chain          legal:evidence
+ *   POST     /cases/:caseId/issue               legal:evidence
+ * /:folio y /:folio/document son públicas, detrás de NOM151_PUBLIC_VERIFY.
  */
 
 import { Hono } from 'hono';
 import { logger } from '../lib/logger';
-import { resolveTenantContextDeRequest } from '../tenancy/context';
 import {
   getNom151CertificateByFolio,
   generateNom151PrintableDocument,
@@ -26,7 +33,8 @@ import {
 } from '../services/atebPscClient';
 import { generateCaseJudicialDocket, renderJudicialDocketHtml } from '../services/judicialDocket';
 import { verifyWormChain } from '../services/custodyWorm';
-import { resolverPrincipalDetallado } from '../auth/guards';
+import { exigePrincipalConScope } from './guard';
+import { tenantContextDeRequest } from './tenant';
 import { errorNotFound } from '../lib/error';
 import type { Env } from '../types/env';
 import type { AuthVars } from '../auth/middleware';
@@ -38,10 +46,12 @@ export const nom151 = new Hono<{ Bindings: Env; Variables: AuthVars }>();
  * Consulta la configuración de ATEB PSC del tenant.
  */
 nom151.get('/psc/settings', async (c) => {
-  const resuelto = await resolverPrincipalDetallado(c.env, c.req.raw, c.get('sesionNativa'));
-  if (!resuelto.principal) return c.json({ error: 'unauthorized' }, resuelto.status ?? 401);
+  const guardia = await exigePrincipalConScope(c, 'legal:config');
+  if (!guardia.ok) return guardia.response;
+  const resultado = await tenantContextDeRequest(c, guardia.principal, guardia.origen);
+  if (!resultado.ok) return resultado.response;
+  const ctx = resultado.ctx;
   try {
-    const ctx = await resolveTenantContextDeRequest(c.env, c.req.raw);
     const settings = await getTenantPscSettings(c.env, ctx.tenantId);
     return c.json({
       success: true,
@@ -62,10 +72,12 @@ nom151.get('/psc/settings', async (c) => {
  * Guarda o actualiza credenciales y opciones de ATEB PSC del tenant.
  */
 nom151.post('/psc/settings', async (c) => {
-  const resuelto = await resolverPrincipalDetallado(c.env, c.req.raw, c.get('sesionNativa'));
-  if (!resuelto.principal) return c.json({ error: 'unauthorized' }, resuelto.status ?? 401);
+  const guardia = await exigePrincipalConScope(c, 'legal:config');
+  if (!guardia.ok) return guardia.response;
+  const resultado = await tenantContextDeRequest(c, guardia.principal, guardia.origen);
+  if (!resultado.ok) return resultado.response;
+  const ctx = resultado.ctx;
   try {
-    const ctx = await resolveTenantContextDeRequest(c.env, c.req.raw);
     const body = await c.req.json<Partial<TenantPscSettings>>();
 
     const updated = await upsertTenantPscSettings(c.env, {
@@ -91,15 +103,17 @@ nom151.post('/psc/settings', async (c) => {
  * Compila los datos completos del expediente judicial y de materialidad fiscal del caso.
  */
 nom151.get('/cases/:caseId/docket', async (c) => {
-  const resuelto = await resolverPrincipalDetallado(c.env, c.req.raw, c.get('sesionNativa'));
-  if (!resuelto.principal) return c.json({ error: 'unauthorized' }, resuelto.status ?? 401);
+  const guardia = await exigePrincipalConScope(c, 'legal:evidence');
+  if (!guardia.ok) return guardia.response;
+  const resultado = await tenantContextDeRequest(c, guardia.principal, guardia.origen);
+  if (!resultado.ok) return resultado.response;
+  const ctx = resultado.ctx;
   const caseId = c.req.param('caseId');
   if (!caseId) {
     return c.json({ error: 'case_id_required', message: 'Identificador de caso requerido' }, 400);
   }
 
   try {
-    const ctx = await resolveTenantContextDeRequest(c.env, c.req.raw);
     const docket = await generateCaseJudicialDocket(ctx, caseId);
     if (!docket) {
       return c.json({ error: 'case_not_found', message: 'Caso no encontrado' }, 404);
@@ -117,15 +131,17 @@ nom151.get('/cases/:caseId/docket', async (c) => {
  * Renderiza el Cuaderno Judicial y de Materialidad en HTML listo para impresión o PDF oficial.
  */
 nom151.get('/cases/:caseId/docket/printable', async (c) => {
-  const resuelto = await resolverPrincipalDetallado(c.env, c.req.raw, c.get('sesionNativa'));
-  if (!resuelto.principal) return c.text('Unauthorized', 401);
+  const guardia = await exigePrincipalConScope(c, 'legal:evidence');
+  if (!guardia.ok) return guardia.response;
+  const resultado = await tenantContextDeRequest(c, guardia.principal, guardia.origen);
+  if (!resultado.ok) return resultado.response;
+  const ctx = resultado.ctx;
   const caseId = c.req.param('caseId');
   if (!caseId) {
     return c.text('Identificador de caso requerido', 400);
   }
 
   try {
-    const ctx = await resolveTenantContextDeRequest(c.env, c.req.raw);
     const docket = await generateCaseJudicialDocket(ctx, caseId);
     if (!docket) {
       return c.text('Caso no encontrado', 404);
@@ -147,15 +163,17 @@ nom151.get('/cases/:caseId/docket/printable', async (c) => {
  * Verifica matemáticamente la cadena de custodia WORM del caso.
  */
 nom151.get('/cases/:caseId/worm-chain', async (c) => {
-  const resuelto = await resolverPrincipalDetallado(c.env, c.req.raw, c.get('sesionNativa'));
-  if (!resuelto.principal) return c.json({ error: 'unauthorized' }, resuelto.status ?? 401);
+  const guardia = await exigePrincipalConScope(c, 'legal:evidence');
+  if (!guardia.ok) return guardia.response;
+  const resultado = await tenantContextDeRequest(c, guardia.principal, guardia.origen);
+  if (!resultado.ok) return resultado.response;
+  const ctx = resultado.ctx;
   const caseId = c.req.param('caseId');
   if (!caseId) {
     return c.json({ error: 'case_id_required', message: 'Identificador de caso requerido' }, 400);
   }
 
   try {
-    const ctx = await resolveTenantContextDeRequest(c.env, c.req.raw);
     const verification = await verifyWormChain(c.env, ctx.tenantId, caseId);
     return c.json({ success: true, verification });
   } catch (error: any) {
@@ -248,15 +266,17 @@ nom151.get('/:folio/document', async (c) => {
  * Consulta autenticada de constancias NOM-151 emitidas para un caso de cobranza.
  */
 nom151.get('/cases/:caseId', async (c) => {
-  const resuelto = await resolverPrincipalDetallado(c.env, c.req.raw, c.get('sesionNativa'));
-  if (!resuelto.principal) return c.json({ error: 'unauthorized' }, resuelto.status ?? 401);
+  const guardia = await exigePrincipalConScope(c, 'legal:read');
+  if (!guardia.ok) return guardia.response;
+  const resultado = await tenantContextDeRequest(c, guardia.principal, guardia.origen);
+  if (!resultado.ok) return resultado.response;
+  const ctx = resultado.ctx;
   const caseId = c.req.param('caseId');
   if (!caseId) {
     return c.json({ error: 'case_id_required', message: 'Identificador de caso requerido' }, 400);
   }
 
   try {
-    const ctx = await resolveTenantContextDeRequest(c.env, c.req.raw);
     const certs = await listNom151CertificatesByCase(ctx, caseId);
     return c.json({ success: true, certificates: certs });
   } catch (error: any) {
@@ -273,15 +293,17 @@ nom151.get('/cases/:caseId', async (c) => {
  * Emisión manual o asistida de una Constancia NOM-151 desde el expediente.
  */
 nom151.post('/cases/:caseId/issue', async (c) => {
-  const resuelto = await resolverPrincipalDetallado(c.env, c.req.raw, c.get('sesionNativa'));
-  if (!resuelto.principal) return c.json({ error: 'unauthorized' }, resuelto.status ?? 401);
+  const guardia = await exigePrincipalConScope(c, 'legal:evidence');
+  if (!guardia.ok) return guardia.response;
+  const resultado = await tenantContextDeRequest(c, guardia.principal, guardia.origen);
+  if (!resultado.ok) return resultado.response;
+  const ctx = resultado.ctx;
   const caseId = c.req.param('caseId');
   if (!caseId) {
     return c.json({ error: 'case_id_required', message: 'Identificador de caso requerido' }, 400);
   }
 
   try {
-    const ctx = await resolveTenantContextDeRequest(c.env, c.req.raw);
     const body = await c.req.json<Partial<IssueNom151Input>>();
 
     if (!body.clientId || !body.tipoNotificacion || !body.channel || !body.messageContent) {

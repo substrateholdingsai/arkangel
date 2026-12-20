@@ -154,13 +154,13 @@ export const CATALOGO: readonly RutaDoc[] = [
   { metodo: 'get', ruta: '/api/v1/portal/{id}/document', resumen: 'Alias de /api/v1/portal/{id}/documento', tag: 'portal', auth: 'portal', tipoExito: 'text/html', deprecated: true },
 
   /* ── NOM-151 ── */
-  { metodo: 'get', ruta: '/api/v1/nom151/psc/settings', resumen: 'Configuración de ATEB PSC (API key enmascarada)', tag: 'nom151', auth: 'operador' },
-  { metodo: 'post', ruta: '/api/v1/nom151/psc/settings', resumen: 'Guarda las credenciales y opciones de ATEB PSC', tag: 'nom151', auth: 'operador' },
-  { metodo: 'get', ruta: '/api/v1/nom151/cases/{caseId}', resumen: 'Constancias NOM-151 del caso', tag: 'nom151', auth: 'operador' },
-  { metodo: 'post', ruta: '/api/v1/nom151/cases/{caseId}/issue', resumen: 'Emite una constancia NOM-151 para el caso', tag: 'nom151', auth: 'operador' },
-  { metodo: 'get', ruta: '/api/v1/nom151/cases/{caseId}/docket', resumen: 'Expediente probatorio del caso', tag: 'nom151', auth: 'operador' },
-  { metodo: 'get', ruta: '/api/v1/nom151/cases/{caseId}/docket/printable', resumen: 'Expediente imprimible', tag: 'nom151', auth: 'operador', tipoExito: 'text/html' },
-  { metodo: 'get', ruta: '/api/v1/nom151/cases/{caseId}/worm-chain', resumen: 'Cadena WORM de eventos del caso', tag: 'nom151', auth: 'operador' },
+  { metodo: 'get', ruta: '/api/v1/nom151/psc/settings', resumen: 'Configuración de ATEB PSC (API key enmascarada)', tag: 'nom151', auth: 'operador', scope: 'legal:config' },
+  { metodo: 'post', ruta: '/api/v1/nom151/psc/settings', resumen: 'Guarda las credenciales y opciones de ATEB PSC', tag: 'nom151', auth: 'operador', scope: 'legal:config' },
+  { metodo: 'get', ruta: '/api/v1/nom151/cases/{caseId}', resumen: 'Constancias NOM-151 del caso', tag: 'nom151', auth: 'operador', scope: 'legal:read' },
+  { metodo: 'post', ruta: '/api/v1/nom151/cases/{caseId}/issue', resumen: 'Emite una constancia NOM-151 para el caso', tag: 'nom151', auth: 'operador', scope: 'legal:evidence' },
+  { metodo: 'get', ruta: '/api/v1/nom151/cases/{caseId}/docket', resumen: 'Expediente probatorio del caso', tag: 'nom151', auth: 'operador', scope: 'legal:evidence' },
+  { metodo: 'get', ruta: '/api/v1/nom151/cases/{caseId}/docket/printable', resumen: 'Expediente imprimible', tag: 'nom151', auth: 'operador', scope: 'legal:evidence', tipoExito: 'text/html' },
+  { metodo: 'get', ruta: '/api/v1/nom151/cases/{caseId}/worm-chain', resumen: 'Cadena WORM de eventos del caso', tag: 'nom151', auth: 'operador', scope: 'legal:evidence' },
   { metodo: 'get', ruta: '/api/v1/nom151/{folio}', resumen: 'Verificador público NOM-151 (solo si NOM151_PUBLIC_VERIFY=true; si no, 404)', tag: 'nom151', auth: 'publico' },
   { metodo: 'get', ruta: '/api/v1/nom151/{folio}/document', resumen: 'Documento NOM-151 imprimible (solo si NOM151_PUBLIC_VERIFY=true)', tag: 'nom151', auth: 'publico', tipoExito: 'text/html' },
 
