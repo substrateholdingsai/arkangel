@@ -409,4 +409,166 @@ describe('webhooks: Telnyx voz y SMS por tenant (ruta /telnyx)', () => {
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual({ ok: true });
   });
+
+  function envConActualizaciones(
+    canales: TenantChannelRow[]
+  ): { env: Env; updates: string[] } {
+    const updates: string[] = [];
+    const d1 = {
+      prepare: (sql: string) => {
+        const s = sql.trim();
+        const responder = (args: unknown[]) => {
+          if (s.startsWith('SELECT * FROM tenants') && s.includes('WHERE id =')) return [tenantRow];
+          if (s.includes('FROM tenants t')) {
+            const [canal, cuenta] = args as [string, string];
+            const fila = canales.find(
+              (c) => c.channel === canal && c.provider_account_id === cuenta && c.status === 'active'
+            );
+            return fila ? [tenantRow] : [];
+          }
+          if (s.includes('FROM tenant_channels')) {
+            const [tenantId] = args as [string | undefined];
+            if (tenantId === undefined) {
+              return canales.filter((c) => c.status === 'active');
+            }
+            return canales.filter((c) => c.tenant_id === tenantId && c.status === 'active');
+          }
+          return [];
+        };
+        return {
+          all: async () => ({ results: responder([]) }),
+          first: async () => responder([])[0] ?? null,
+          run: async () => ({ success: true }),
+          bind: (...bindArgs: unknown[]) => ({
+            all: async () => ({ results: responder(bindArgs) }),
+            first: async () => responder(bindArgs)[0] ?? null,
+            run: async () => {
+              if (s.startsWith('UPDATE cases')) updates.push(String(bindArgs[0]));
+              return { success: true };
+            },
+          }),
+        };
+      },
+    } as unknown as D1Database;
+    return { env: envCon(d1), updates };
+  }
+
+  async function conversationEnded(
+    env: Env,
+    kp: CryptoKeyPair,
+    pk: string,
+    body: { summary?: string; transcript?: string; caseId?: string; callControlId?: string }
+  ) {
+    const timestamp = String(Math.floor(Date.now() / 1000));
+    const rawBody = JSON.stringify({
+      data: {
+        event_type: 'call.conversation.ended',
+        payload: {
+          call_control_id: body.callControlId ?? 'v3:call_ended_1',
+          connection_id: CONNECTION_ID,
+          conversation_id: 'conv_ended_1',
+          duration_seconds: 120,
+          ...(body.summary ? { summary: body.summary } : {}),
+          ...(body.transcript ? { transcript: body.transcript } : {}),
+          custom_headers: [
+            { name: 'X-Tenant-ID', value: TENANT_ID },
+            { name: 'X-Case-ID', value: body.caseId ?? 'cas_voz_1' },
+          ],
+        },
+      },
+    });
+    const sig = await signTelnyx(kp, timestamp, rawBody);
+    const res = await webhooks.request('/telnyx', {
+      method: 'POST',
+      headers: { 'telnyx-signature-ed25519': sig, 'telnyx-timestamp': timestamp },
+      body: rawBody,
+    }, env);
+    return res;
+  }
+
+  it('6. call.conversation.ended con resumen normal no escala a humano', async () => {
+    const kp = await keyPair();
+    const pk = await pubKeyB64(kp);
+    const voz = await cifradaVoice({
+      api_key: VOZ_API_KEY,
+      from_number: VOZ_FROM,
+      connection_id: CONNECTION_ID,
+      assistant_id: VOZ_ASSISTANT_ID,
+      escalation_number: VOZ_ESCALATION,
+      webhook_secret: pk,
+    });
+    const { env, updates } = envConActualizaciones([voz]);
+    const res = await conversationEnded(env, kp, pk, {
+      summary: 'Se confirmó el saldo y el cliente pagará el viernes.',
+    });
+    expect(res.status).toBe(200);
+    // Resumen sin amenazas: no se pasa a humano (a lo sumo registra una promesa de pago).
+    expect(updates.some((u) => u.includes('human'))).toBe(false);
+  });
+
+  it('7. call.conversation.ended con resumen de amenaza escala a humano', async () => {
+    const kp = await keyPair();
+    const pk = await pubKeyB64(kp);
+    const voz = await cifradaVoice({
+      api_key: VOZ_API_KEY,
+      from_number: VOZ_FROM,
+      connection_id: CONNECTION_ID,
+      assistant_id: VOZ_ASSISTANT_ID,
+      escalation_number: VOZ_ESCALATION,
+      webhook_secret: pk,
+    });
+    const { env, updates } = envConActualizaciones([voz]);
+    const res = await conversationEnded(env, kp, pk, {
+      summary: 'El agente le dijo que embargarían su casa si no paga hoy.',
+    });
+    expect(res.status).toBe(200);
+    expect(updates.length).toBeGreaterThan(0);
+  });
+
+  it('8. call.conversation.ended con transcript por rol: solo se evalúa lo del asistente', async () => {
+    // El deudor amenaza, el asistente no: no debe escalar.
+    {
+      const kp = await keyPair();
+      const pk = await pubKeyB64(kp);
+      const voz = await cifradaVoice({
+        api_key: VOZ_API_KEY,
+        from_number: VOZ_FROM,
+        connection_id: CONNECTION_ID,
+        assistant_id: VOZ_ASSISTANT_ID,
+        escalation_number: VOZ_ESCALATION,
+        webhook_secret: pk,
+      });
+      const { env, updates } = envConActualizaciones([voz]);
+      await conversationEnded(env, kp, pk, {
+        transcript: JSON.stringify([
+          { role: 'user', text: 'Usted es un ladrón, le voy a demandar y embargar todo.' },
+          { role: 'assistant', text: 'Se confirmó el saldo y el cliente pagará el viernes.' },
+        ]),
+      });
+      // Solo se evalúa al asistente: la amenaza del deudor no escala (a lo sumo promesa).
+      expect(updates.some((u) => u.includes('human'))).toBe(false);
+    }
+
+    // El asistente amenaza: sí escala aunque el deudor sea educado.
+    {
+      const kp = await keyPair();
+      const pk = await pubKeyB64(kp);
+      const voz = await cifradaVoice({
+        api_key: VOZ_API_KEY,
+        from_number: VOZ_FROM,
+        connection_id: CONNECTION_ID,
+        assistant_id: VOZ_ASSISTANT_ID,
+        escalation_number: VOZ_ESCALATION,
+        webhook_secret: pk,
+      });
+      const { env, updates } = envConActualizaciones([voz]);
+      await conversationEnded(env, kp, pk, {
+        transcript: JSON.stringify([
+          { role: 'user', text: 'Hola, buenos días.' },
+          { role: 'assistant', text: 'Vamos a embargar su casa si no paga hoy.' },
+        ]),
+      });
+      expect(updates.length).toBeGreaterThan(0);
+    }
+  });
 });

@@ -413,4 +413,59 @@ describe('Campaña End-to-End de 10 Contactos (WhatsApp)', () => {
     // No evento de consumo: no hubo envío efectivo.
     expect(dbRows.usage_events).toHaveLength(0);
   });
+
+  it('tenant con dry_run = 1 y payload sin dry_run: la campaña no llama al proveedor', async () => {
+    const { env, dbRows } = await createMockCampaignEnv();
+    env.DRY_RUN = 'false'; // el freno de ensayo viene SOLO de la fila del tenant (dry_run = 1)
+
+    for (const tel of ['+529990000004', '+529990000007']) {
+      dbRows.comm_consents.push({
+        id: `c_dry_${tel}`,
+        tenant_id: 'canaco_merida',
+        contacto: tel,
+        channel: 'whatsapp',
+        categoria: 'marketing',
+        opt_in_at: '2026-02-01T12:00:00Z',
+        opt_in_source: 'registro_agremiados_canaco',
+        revoked_at: null,
+      });
+    }
+
+    const campaignPayload: CampaignDispatchV1 = {
+      version: 'CAMPAIGN_DISPATCH_V1',
+      campaign_id: 'camp_e2e_dry_run_tenant',
+      motor: 'comunicacion',
+      tenant_id: 'canaco_merida',
+      canal: 'whatsapp',
+      proposito: 'promocion',
+      template_id: 'tpl_bienvenida_socio',
+      audience: [
+        { phone: '+529990000004', name: 'Contacto 4' },
+        { phone: '+529990000007', name: 'Contacto 7' },
+      ],
+      frequency_cap: 2,
+      // sin dry_run: el runner envía dryRun: false, que no debe anular dry_run del tenant
+    };
+
+    const mockState = {
+      storage: { get: async () => null, put: async () => {}, delete: async () => {} },
+    } as unknown as DurableObjectState;
+
+    const runner = new CampaignRunnerDO(mockState, env);
+    const req = new Request('http://campaign-runner/?action=start', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(campaignPayload),
+    });
+
+    const res = await runner.fetch(req);
+    expect(res.status).toBe(200);
+    const finalState = await res.json<any>();
+    expect(finalState.sent).toBe(2);
+
+    // Ningún envío usó el proveedor real: todos son dry_run.
+    const enviados = dbRows.comm_envios.filter((e) => e.status === 'sent');
+    expect(enviados).toHaveLength(2);
+    for (const e of enviados) expect(e.provider_id).toBe('dry_run');
+  });
 });

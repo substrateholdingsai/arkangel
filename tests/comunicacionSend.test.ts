@@ -366,4 +366,48 @@ describe('POST /comunicacion/send — Tubería Transaccional para Ark Commerce',
     expect(store.comm_envios[0].status).toBe('excluded');
     expect(store.comm_envios[0].motivo).toBe('legal_6.1');
   });
+
+  it('tenant con dry_run = 1 y payload sin dry_run: /comunicacion/send no llama al proveedor', async () => {
+    const { env, store } = createMockEnv();
+    env.DRY_RUN = 'false';
+    store.tenants[0].dry_run = 1; // dry_run del tenant, no del payload
+
+    const app = new Hono<{ Bindings: Env; Variables: AuthVars }>();
+    app.route('/', comunicacion);
+
+    const payload = {
+      tenant_id: 'temozonia',
+      channel: 'whatsapp',
+      to: '+529991234567',
+      proposito: 'transaccional',
+      tipo: 'order_confirmation',
+      order_id: 'ORD-8815',
+      body: 'Tu orden está lista',
+      // sin dry_run
+    };
+
+    const res = await app.request(
+      '/comunicacion/send',
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: 'Bearer secret_admin_token_123',
+          'X-Tenant-Id': 'temozonia',
+        },
+        body: JSON.stringify(payload),
+      },
+      env
+    );
+
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as any;
+    expect(body.ok).toBe(true);
+    expect(body.provider_id).toBe('dry_run');
+
+    // comm_envios registrado como enviado pero sin provider real.
+    expect(store.comm_envios.length).toBe(1);
+    expect(store.comm_envios[0].status).toBe('sent');
+    expect(store.comm_envios[0].provider_id).toBe('dry_run');
+  });
 });

@@ -43,6 +43,29 @@ import type { TenantContext } from '../tenancy/types';
 export const portal = new Hono<{ Bindings: Env; Variables: AuthVars }>();
 
 /**
+ * Ejecuta una operación que requiere `PORTAL_ENLACE_SECRET` (firmar o verificar
+ * tokens de enlace y de sesión). Si falta el secreto, `obtenerSecretoPortal`
+ * lanza y la ruta responde 503 `portal_no_configurado` en lugar de 500.
+ */
+async function conSecretoPortal<T>(
+  env: Env,
+  fn: () => Promise<T>
+): Promise<{ ok: true; valor: T } | { ok: false; response: Response }> {
+  try {
+    const valor = await fn();
+    return { ok: true, valor };
+  } catch (error) {
+    if (error instanceof Error && error.message.includes('PORTAL_ENLACE_SECRET')) {
+      return {
+        ok: false,
+        response: Response.json({ error: 'portal_no_configurado' }, { status: 503 }),
+      };
+    }
+    throw error;
+  }
+}
+
+/**
  * POST /api/v1/portal/:id/link
  * El operador (panel autenticado) solicita el enlace de pago firmado para un caso.
  * El enlace expira a los 7 días y lleva el tenant y el caso embebidos.
@@ -66,7 +89,11 @@ portal.post('/:id/link', async (c) => {
     return c.json({ error: 'portal_not_found' }, 404);
   }
 
-  const token = await firmarTokenEnlacePago(c.env, { tenantId: ctx.tenantId, caseId: id });
+  const firmado = await conSecretoPortal(c.env, () =>
+    firmarTokenEnlacePago(c.env, { tenantId: ctx.tenantId, caseId: id })
+  );
+  if (!firmado.ok) return firmado.response;
+  const token = firmado.valor;
   const enlace = `/api/v1/portal/${id}?token=${token}`;
   return c.json({
     ok: true,
@@ -92,7 +119,12 @@ portal.get('/:id', async (c) => {
   }
 
   const token = c.req.query('token');
-  const claim = token ? await verificarTokenEnlacePago(c.env, token) : null;
+  let claim: ClaimEnlacePago | null = null;
+  if (token) {
+    const verificado = await conSecretoPortal(c.env, () => verificarTokenEnlacePago(c.env, token));
+    if (!verificado.ok) return verificado.response;
+    claim = verificado.valor;
+  }
   if (!claim) {
     return c.json(
       {
@@ -164,7 +196,12 @@ portal.post('/:id/verify', async (c) => {
   }
 
   const token = c.req.query('token');
-  const claim = token ? await verificarTokenEnlacePago(c.env, token) : null;
+  let claim: ClaimEnlacePago | null = null;
+  if (token) {
+    const verificado = await conSecretoPortal(c.env, () => verificarTokenEnlacePago(c.env, token));
+    if (!verificado.ok) return verificado.response;
+    claim = verificado.valor;
+  }
   if (!claim) {
     return c.json({ error: 'enlace_invalido' }, 404);
   }
@@ -255,11 +292,15 @@ portal.post('/:id/verify', async (c) => {
   // Éxito: limpiar intentos y emitir sesión.
   await c.env.KV.delete(CLAVE_KV_INTENTOS_VERIFICACION(id));
 
-  const sessionToken = await firmarTokenSesionPortal(c.env, {
-    tenantId: claim.tenantId,
-    caseId: id,
-    clientId: id,
-  });
+  const sesionFirmada = await conSecretoPortal(c.env, () =>
+    firmarTokenSesionPortal(c.env, {
+      tenantId: claim.tenantId,
+      caseId: id,
+      clientId: id,
+    })
+  );
+  if (!sesionFirmada.ok) return sesionFirmada.response;
+  const sessionToken = sesionFirmada.valor;
 
   await c.env.KV.put(
     CLAVE_KV_SESION_PORTAL(id),
@@ -285,14 +326,16 @@ async function leerYValidarSesionPortal(
   id: string,
   claim: ClaimEnlacePago,
   sessionHeader: string | null
-): Promise<ClaimSesionPortal | null> {
-  if (!sessionHeader) return null;
-  const sesion = await verificarTokenSesionPortal(env, sessionHeader);
-  if (!sesion) return null;
-  if (sesion.caseId !== id || sesion.tenantId !== claim.tenantId) return null;
+): Promise<{ ok: true; sesion: ClaimSesionPortal | null } | { ok: false; response: Response }> {
+  if (!sessionHeader) return { ok: true, sesion: null };
+  const verificado = await conSecretoPortal(env, () => verificarTokenSesionPortal(env, sessionHeader));
+  if (!verificado.ok) return { ok: false, response: verificado.response };
+  const sesion = verificado.valor;
+  if (!sesion) return { ok: true, sesion: null };
+  if (sesion.caseId !== id || sesion.tenantId !== claim.tenantId) return { ok: true, sesion: null };
   const ahoraUnix = Math.floor(Date.now() / 1000);
-  if (sesion.exp <= ahoraUnix) return null;
-  return sesion;
+  if (sesion.exp <= ahoraUnix) return { ok: true, sesion: null };
+  return { ok: true, sesion };
 }
 
 /**
@@ -307,17 +350,24 @@ portal.post('/:id/confirm', async (c) => {
   }
 
   const token = c.req.query('token');
-  const claim = token ? await verificarTokenEnlacePago(c.env, token) : null;
+  let claim: ClaimEnlacePago | null = null;
+  if (token) {
+    const verificado = await conSecretoPortal(c.env, () => verificarTokenEnlacePago(c.env, token));
+    if (!verificado.ok) return verificado.response;
+    claim = verificado.valor;
+  }
   if (!claim) {
     return c.json({ error: 'enlace_invalido' }, 404);
   }
 
-  const sesion = await leerYValidarSesionPortal(
+  const sesionRes = await leerYValidarSesionPortal(
     c.env,
     id,
     claim,
     c.req.header('X-Portal-Session') ?? null
   );
+  if (!sesionRes.ok) return sesionRes.response;
+  const sesion = sesionRes.sesion;
   if (!sesion) {
     return c.json({ ok: false, error: 'sesion_requerida' }, 401);
   }
@@ -393,17 +443,24 @@ portal.get('/:id/documento', async (c) => {
   }
 
   const token = c.req.query('token');
-  const claim = token ? await verificarTokenEnlacePago(c.env, token) : null;
+  let claim: ClaimEnlacePago | null = null;
+  if (token) {
+    const verificado = await conSecretoPortal(c.env, () => verificarTokenEnlacePago(c.env, token));
+    if (!verificado.ok) return verificado.response;
+    claim = verificado.valor;
+  }
   if (!claim) {
     return c.json({ error: 'enlace_invalido' }, 404);
   }
 
-  const sesion = await leerYValidarSesionPortal(
+  const sesionRes = await leerYValidarSesionPortal(
     c.env,
     id,
     claim,
     c.req.header('X-Portal-Session') ?? null
   );
+  if (!sesionRes.ok) return sesionRes.response;
+  const sesion = sesionRes.sesion;
   if (!sesion) {
     return c.json({ ok: false, error: 'sesion_requerida' }, 401);
   }
@@ -441,17 +498,24 @@ portal.get('/:id/document', async (c) => {
   }
 
   const token = c.req.query('token');
-  const claim = token ? await verificarTokenEnlacePago(c.env, token) : null;
+  let claim: ClaimEnlacePago | null = null;
+  if (token) {
+    const verificado = await conSecretoPortal(c.env, () => verificarTokenEnlacePago(c.env, token));
+    if (!verificado.ok) return verificado.response;
+    claim = verificado.valor;
+  }
   if (!claim) {
     return c.json({ error: 'enlace_invalido' }, 404);
   }
 
-  const sesion = await leerYValidarSesionPortal(
+  const sesionRes = await leerYValidarSesionPortal(
     c.env,
     id,
     claim,
     c.req.header('X-Portal-Session') ?? null
   );
+  if (!sesionRes.ok) return sesionRes.response;
+  const sesion = sesionRes.sesion;
   if (!sesion) {
     return c.json({ ok: false, error: 'sesion_requerida' }, 401);
   }

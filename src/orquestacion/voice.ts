@@ -214,9 +214,8 @@ export class PipelineVozImpl implements PipelineVoz {
    */
   private turnoDeLocucion: TurnoVoz | null = null;
 
-  /** La identidad legal ya se dijo al inicio de la llamada (regla 1.1), así que
-   * el filtro de voz no vuelve a agregar el pie legal en cada frase. */
-  private identidadDicha = true;
+  /** La identidad legal se dice en la primera frase; a partir de la segunda la regla 1.1 no la exige de nuevo. */
+  private identidadDicha = false;
   /** Datos de identidad legal del tenant (se resuelven fuera del pipeline). */
   private readonly legal: ContextoLegalVoz | undefined;
 

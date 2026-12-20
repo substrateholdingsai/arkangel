@@ -13,7 +13,7 @@ import { firmarTokenEnlacePago, firmarTokenSesionPortal, verificarTokenEnlacePag
 import type { AuthVars } from '../src/auth/middleware';
 import type { Env } from '../src/types/env';
 
-class FakePortalD1 {
+export class FakePortalD1 {
   agreements = [
     {
       id: 'agr_portal_1',
@@ -123,6 +123,7 @@ class FakePortalD1 {
       condusef_registro: 'CONDUSEF-694021',
       a2a_enabled: 1,
       a2a_max_discount_pct: 30,
+      is_default: 1,
     },
   ];
 
@@ -143,139 +144,148 @@ class FakePortalD1 {
   prepare = (sql: string) => {
     const s = sql.trim();
 
-    return {
-      bind: (...params: any[]) => {
+    const resolver = (params: any[]): unknown | null => {
+      // Consulta de a2a_agreements por ID (con filtro de tenant)
+      if (s.includes('FROM a2a_agreements a') && s.includes('WHERE a.id = ?')) {
+        const agrId = params[0];
+        const agr = this.agreements.find((a) => a.id === agrId);
+        if (!agr) return null;
+
+        const cRow = this.cases.find((c) => c.id === agr.case_id);
+        const clRow = this.clients.find((cl) => cl.id === agr.client_id);
+        const tRow = this.tenants.find((t) => t.id === agr.tenant_id);
+
         return {
-          first: async <T>(): Promise<T | null> => {
-            // Consulta de a2a_agreements por ID (con filtro de tenant)
-            if (s.includes('FROM a2a_agreements a') && s.includes('WHERE a.id = ?')) {
-              const agrId = params[0];
-              const agr = this.agreements.find((a) => a.id === agrId);
-              if (!agr) return null;
-
-              const cRow = this.cases.find((c) => c.id === agr.case_id);
-              const clRow = this.clients.find((cl) => cl.id === agr.client_id);
-              const tRow = this.tenants.find((t) => t.id === agr.tenant_id);
-
-              return {
-                ...agr,
-                case_status: cRow?.status ?? 'ready',
-                case_amount: cRow?.amount_cents ?? agr.original_amount_cents,
-                client_name: clRow?.name ?? '',
-                client_phone: clRow?.phone ?? null,
-                client_email: clRow?.email ?? null,
-                razon_social: tRow?.razon_social ?? '',
-                condusef_registro: tRow?.condusef_registro ?? '',
-              } as unknown as T;
-            }
-
-            // Consulta simple de a2a_agreements
-            if (s.includes('FROM a2a_agreements') && s.includes('WHERE id = ?')) {
-              const agrId = params[0];
-              const agr = this.agreements.find((a) => a.id === agrId);
-              return (agr as unknown as T) || null;
-            }
-
-            // Consulta de a2a_agreements por case_id
-            if (s.includes('FROM a2a_agreements WHERE case_id = ?')) {
-              const caseId = params[0];
-              const agr = this.agreements.find((a) => a.case_id === caseId);
-              return (agr as unknown as T) || null;
-            }
-
-            // Consulta de cases por id con joins (con filtro de tenant)
-            if (s.includes('FROM cases c') && s.includes('WHERE c.id = ?')) {
-              const caseId = params[0];
-              const cRow = this.cases.find((c) => c.id === caseId);
-              if (!cRow) return null;
-
-              const clRow = this.clients.find((cl) => cl.id === cRow.client_id);
-              const tRow = this.tenants.find((t) => t.id === cRow.tenant_id);
-
-              return {
-                ...cRow,
-                client_name: clRow?.name ?? '',
-                client_phone: clRow?.phone ?? null,
-                client_email: clRow?.email ?? null,
-                razon_social: tRow?.razon_social ?? '',
-                condusef_registro: tRow?.condusef_registro ?? '',
-                a2a_max_discount_pct: tRow?.a2a_max_discount_pct ?? 25,
-                a2a_enabled: tRow?.a2a_enabled ?? 1,
-              } as unknown as T;
-            }
-
-            // Consulta simple de cases
-            if (s.includes('FROM cases WHERE id = ?')) {
-              const caseId = params[0];
-              const cRow = this.cases.find((c) => c.id === caseId);
-              return (cRow as unknown as T) || null;
-            }
-
-            // Consulta de cases por tenant + id (verificación de titular)
-            if (s.includes('FROM cases WHERE tenant_id = ?')) {
-              const [tid, cid] = params;
-              const cRow = this.cases.find((c) => c.id === cid && c.tenant_id === tid);
-              return (cRow as unknown as T) || null;
-            }
-
-            // Consulta de clients por tenant + id (verificación de titular)
-            if (s.includes('FROM clients WHERE tenant_id = ?')) {
-              const [tid, cid] = params;
-              const clRow = this.clients.find((cl) => cl.id === cid && cl.tenant_id === tid);
-              return (clRow as unknown as T) || null;
-            }
-
-            // Consulta de contracts
-            if (s.includes('FROM contracts WHERE tenant_id = ? AND client_id = ?')) {
-              const [tId, clId] = params;
-              const con = this.contracts.find((c) => c.tenant_id === tId && c.client_id === clId);
-              return (con as unknown as T) || null;
-            }
-
-            // Consulta de tenants
-            if (s.includes('FROM tenants WHERE id = ?')) {
-              const tId = params[0];
-              const t = this.tenants.find((item) => item.id === tId);
-              return (t as unknown as T) || null;
-            }
-
-            return null;
-          },
-
-          all: async <T>(): Promise<{ results: T[] }> => {
-            return { results: [] };
-          },
-
-          run: async (): Promise<{ success: boolean }> => {
-            if (s.includes('UPDATE a2a_agreements SET status = ?')) {
-              const [status, updated_at, id] = params;
-              const agr = this.agreements.find((a) => a.id === id);
-              if (agr) {
-                agr.status = status;
-                agr.updated_at = updated_at;
-              }
-            }
-
-            if (s.includes('UPDATE cases SET status = ?')) {
-              const id = params[params.length - 2];
-              const cRow = this.cases.find((c) => c.id === id);
-              if (cRow) {
-                cRow.status = 'payment_reported';
-              }
-            }
-
-            if (s.includes('INSERT INTO promises')) {
-              this.promises.push(params);
-            }
-
-            if (s.includes('INSERT INTO events')) {
-              this.events.push(params);
-            }
-
-            return { success: true };
-          },
+          ...agr,
+          case_status: cRow?.status ?? 'ready',
+          case_amount: cRow?.amount_cents ?? agr.original_amount_cents,
+          client_name: clRow?.name ?? '',
+          client_phone: clRow?.phone ?? null,
+          client_email: clRow?.email ?? null,
+          razon_social: tRow?.razon_social ?? '',
+          condusef_registro: tRow?.condusef_registro ?? '',
         };
-      },
+      }
+
+      // Consulta simple de a2a_agreements
+      if (s.includes('FROM a2a_agreements') && s.includes('WHERE id = ?')) {
+        const agrId = params[0];
+        const agr = this.agreements.find((a) => a.id === agrId);
+        return agr ?? null;
+      }
+
+      // Consulta de a2a_agreements por case_id
+      if (s.includes('FROM a2a_agreements WHERE case_id = ?')) {
+        const caseId = params[0];
+        const agr = this.agreements.find((a) => a.case_id === caseId);
+        return agr ?? null;
+      }
+
+      // Consulta de cases por id con joins (con filtro de tenant)
+      if (s.includes('FROM cases c') && s.includes('WHERE c.id = ?')) {
+        const caseId = params[0];
+        const cRow = this.cases.find((c) => c.id === caseId);
+        if (!cRow) return null;
+
+        const clRow = this.clients.find((cl) => cl.id === cRow.client_id);
+        const tRow = this.tenants.find((t) => t.id === cRow.tenant_id);
+
+        return {
+          ...cRow,
+          client_name: clRow?.name ?? '',
+          client_phone: clRow?.phone ?? null,
+          client_email: clRow?.email ?? null,
+          razon_social: tRow?.razon_social ?? '',
+          condusef_registro: tRow?.condusef_registro ?? '',
+          a2a_max_discount_pct: tRow?.a2a_max_discount_pct ?? 25,
+          a2a_enabled: tRow?.a2a_enabled ?? 1,
+        };
+      }
+
+      // Consulta simple de cases
+      if (s.includes('FROM cases WHERE id = ?')) {
+        const caseId = params[0];
+        const cRow = this.cases.find((c) => c.id === caseId);
+        return cRow ?? null;
+      }
+
+      // Consulta de cases por tenant + id (verificación de titular)
+      if (s.includes('FROM cases WHERE tenant_id = ?')) {
+        const [tid, cid] = params;
+        const cRow = this.cases.find((c) => c.id === cid && c.tenant_id === tid);
+        return cRow ?? null;
+      }
+
+      // Consulta de clients por tenant + id (verificación de titular)
+      if (s.includes('FROM clients WHERE tenant_id = ?')) {
+        const [tid, cid] = params;
+        const clRow = this.clients.find((cl) => cl.id === cid && cl.tenant_id === tid);
+        return clRow ?? null;
+      }
+
+      // Consulta de contracts
+      if (s.includes('FROM contracts WHERE tenant_id = ? AND client_id = ?')) {
+        const [tId, clId] = params;
+        const con = this.contracts.find((c) => c.tenant_id === tId && c.client_id === clId);
+        return con ?? null;
+      }
+
+      // Consulta de tenants
+      if (s.includes('FROM tenants WHERE id = ?')) {
+        const tId = params[0];
+        const t = this.tenants.find((item) => item.id === tId);
+        return t ?? null;
+      }
+
+      // Tenant por defecto de la plataforma (is_default = 1)
+      if (s.includes('WHERE is_default = 1')) {
+        const t = this.tenants.find((item) => item.is_default === 1) ?? this.tenants[0];
+        return t ?? null;
+      }
+
+      return null;
+    };
+
+    const stmt = {
+      first: async <T>(): Promise<T | null> => (resolver([]) as T) ?? null,
+      all: async <T>(): Promise<{ results: T[] }> => ({ results: [] }),
+      run: async (): Promise<{ success: boolean }> => ({ success: true }),
+    };
+
+    return {
+      ...stmt,
+      bind: (...params: any[]) => ({
+        ...stmt,
+        first: async <T>(): Promise<T | null> => (resolver(params) as T) ?? null,
+        run: async (): Promise<{ success: boolean }> => {
+          if (s.includes('UPDATE a2a_agreements SET status = ?')) {
+            const [status, updated_at, id] = params;
+            const agr = this.agreements.find((a) => a.id === id);
+            if (agr) {
+              agr.status = status;
+              agr.updated_at = updated_at;
+            }
+          }
+
+          if (s.includes('UPDATE cases SET status = ?')) {
+            const id = params[params.length - 2];
+            const cRow = this.cases.find((c) => c.id === id);
+            if (cRow) {
+              cRow.status = 'payment_reported';
+            }
+          }
+
+          if (s.includes('INSERT INTO promises')) {
+            this.promises.push(params);
+          }
+
+          if (s.includes('INSERT INTO events')) {
+            this.events.push(params);
+          }
+
+          return { success: true };
+        },
+      }),
     };
   };
 
@@ -608,6 +618,64 @@ describe('Portal de Autoservicio del Deudor (Sprint 11)', () => {
       expect(body.success).toBe(true);
       expect(body.document.tipoDocumento).toBe('carta_convenio');
       expect(body.document.selloDigital).toBeDefined();
+    });
+  });
+
+  // ── Ítem 5: portal sin secreto de enlaces ──
+  describe('portal sin PORTAL_ENLACE_SECRET responde 503', () => {
+    const app = new Hono<{ Bindings: Env; Variables: AuthVars }>();
+    app.route('/api/v1/portal', portal);
+
+    function envSinSecreto(): Env {
+      return {
+        ...makeEnv(),
+        ADMIN_TOKEN: 'secret_admin_token_123',
+        PORTAL_ENLACE_SECRET: undefined,
+      } as unknown as Env;
+    }
+
+    it('POST /:id/link devuelve 503 portal_no_configurado', async () => {
+      const env = envSinSecreto();
+      const res = await app.request('/api/v1/portal/agr_portal_1/link', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: 'Bearer secret_admin_token_123',
+          'X-Tenant-Id': 't_portal',
+        },
+      }, env);
+      expect(res.status).toBe(503);
+      expect(((await res.json()) as any).error).toBe('portal_no_configurado');
+    });
+
+    it('GET /:id con enlace válido devuelve 503 portal_no_configurado', async () => {
+      const env = envSinSecreto();
+      const token = await firmarTokenEnlacePago(makeEnv(), { tenantId: 't_portal', caseId: 'agr_portal_1' });
+      const res = await app.request(`/api/v1/portal/agr_portal_1?token=${token}`, {
+        headers: { 'X-Tenant-Id': 't_portal' },
+      }, env);
+      expect(res.status).toBe(503);
+      expect(((await res.json()) as any).error).toBe('portal_no_configurado');
+    });
+
+    it('POST /:id/verify devuelve 503 portal_no_configurado', async () => {
+      const env = envSinSecreto();
+      const token = await firmarTokenEnlacePago(makeEnv(), { tenantId: 't_portal', caseId: 'agr_portal_1' });
+      const res = await app.request(
+        `/api/v1/portal/agr_portal_1/verify?token=${token}`,
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: 'Bearer secret_admin_token_123',
+            'X-Tenant-Id': 't_portal',
+          },
+          body: JSON.stringify({ rfc: 'XYZ', pin: '1234' }),
+        },
+        env
+      );
+      expect(res.status).toBe(503);
+      expect(((await res.json()) as any).error).toBe('portal_no_configurado');
     });
   });
 

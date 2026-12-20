@@ -441,7 +441,8 @@ describe('pipeline de voz', () => {
     expect(m.tts_first_chunk_ms).toBe(120);
     expect(m.round_trip_ms).toBe(420);
     expect(m.barge_in_latency_ms).toBeNull();
-    expect(tts.texto).toBe('Hola, tu saldo pendiente vence pronto.');
+    // Con identidadDicha partiendo de false, la primera frase trae el pie legal.
+    expect(tts.texto).toContain('Spike Arkangel (prueba)');
   });
 
   it('un fragmento de audio tardío no inventa la latencia de un turno', async () => {
@@ -552,7 +553,8 @@ describe('pipeline de voz', () => {
     expect(recibido).not.toBeNull();
     expect((recibido as { channel: string }).channel).toBe('sms');
     expect((recibido as { amountCents: number }).amountCents).toBe(125_000);
-    expect(tts.texto).toBe('texto');
+    // Primera frase: la identidad legal va en el texto hablado.
+    expect(tts.texto).toContain('Spike Arkangel (prueba)');
   });
 });
 
@@ -651,7 +653,14 @@ describe('reunion de Realtime', () => {
     const hablado = await pipeline.hablarConFiltro('Hola, tu saldo pendiente vence pronto.');
     expect(hablado).toBe(true);
     expect(tts.hablo).toBe(true);
-    expect(tts.texto).toBe('Hola, tu saldo pendiente vence pronto.');
+    // Primera frase hablada: incluye la razón social (regla 1.1 con identidadDicha=false).
+    expect(tts.texto).toContain('Spike Arkangel (prueba)');
+
+    // Segunda frase: la identidad ya se dijo, no se agrega de nuevo.
+    const habladoDos = await pipeline.hablarConFiltro('Le recordamos que puede pagar el viernes.');
+    expect(habladoDos).toBe(true);
+    expect(tts.texto).toBe('Le recordamos que puede pagar el viernes.');
+    expect(tts.texto).not.toContain('Spike Arkangel (prueba)');
   });
 
   it('hablarConFiltro sin identidad legal no habla y escala a humano', async () => {

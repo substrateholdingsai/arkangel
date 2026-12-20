@@ -22,26 +22,37 @@ vi.mock('../src/services/mensajes', () => ({
 }));
 
 const sendSpy = adapters.whatsapp.send as unknown as Mock;
+const emailSpy = adapters.email.send as unknown as Mock;
 const recordMessageSpy = recordMessage as unknown as Mock;
 
-function ctxEnv(): Env {
+function ctxEnv(contactoSuprimido?: string): Env {
   return {
     DB: {
-      prepare: () => ({
-        bind: () => ({
-          run: async () => ({ success: true }),
-          first: async () => null,
-          all: async () => ({ results: [] }),
-        }),
-      }),
+      prepare: (sql: string) => {
+        const s = sql.trim();
+        const bindMock = (..._params: any[]) => {
+          const primero = async () => {
+            if (s.includes('FROM comm_suppressions') && contactoSuprimido && _params[1] === contactoSuprimido) {
+              return { id: `supp_t_1_${contactoSuprimido}_blocked` };
+            }
+            return null;
+          };
+          return {
+            run: async () => ({ success: true }),
+            first: primero,
+            all: async () => ({ results: [] }),
+          };
+        };
+        return { ...bindMock(), bind: bindMock };
+      },
     },
     KV: { delete: async () => undefined },
   } as unknown as Env;
 }
 
-function tenantContext(): TenantContext {
+function tenantContext(contactoSuprimido?: string): TenantContext {
   return {
-    env: ctxEnv(),
+    env: ctxEnv(contactoSuprimido),
     tenantId: 't_1',
     tenant: { id: 't_1', config_mode: 'db', razon_social: 'Arkangel S.A. de C.V.', condusef_registro: 'REDECO-001' },
     config: {
@@ -232,5 +243,55 @@ describe('despacho: punto único de salida legal', () => {
       lang: 'es_MX',
       components: [],
     });
+  });
+
+  // Ítem 1 (regresión): `dryRun: false` explícito (campaign runner / /comunicacion/send
+  // cuando el payload no trae dry_run) no anula ctx.config.dryRun = true.
+  it('tenant con dry_run = 1 no envía aunque el intento diga dryRun: false', async () => {
+    const ctx = tenantContext();
+    ctx.config.dryRun = true;
+    const resultado = await enviarConCumplimiento(ctx, {
+      ...intento(),
+      perfil: 'cobranza',
+      caseId: 'cas_1',
+      dryRun: false,
+    });
+
+    expect(sendSpy).not.toHaveBeenCalled();
+    expect(resultado.enviado).toBe(true);
+    expect(resultado.sendResult?.providerId).toBe('dry_run');
+  });
+
+  // Ítem 2: contacto suprimido ("número equivocado") — no se envía por ese número
+  // en ningún perfil; sí por otro canal/contacto no suprimido.
+  it('contacto suprimido: bloquea SMS al número suprimido y permite email', async () => {
+    const ctx = tenantContext('+525511110001');
+
+    const resSms = await enviarConCumplimiento(ctx, {
+      ...intento(),
+      canal: 'sms',
+      destinatario: '+525511110001',
+      telefono: '+525511110001',
+    });
+
+    expect(resSms.enviado).toBe(false);
+    expect(resSms.veredicto.permitido).toBe(false);
+    expect(resSms.veredicto.bloqueadoPor).toBe('suprimido');
+    expect(sendSpy).not.toHaveBeenCalled();
+
+    vi.resetAllMocks();
+    emailSpy.mockResolvedValue({ ok: true, providerId: 'prov_1', error: null });
+
+    const resEmail = await enviarConCumplimiento(ctx, {
+      ...intento(),
+      canal: 'email',
+      destinatario: 'juan.perez@ejemplo.com',
+      telefono: null,
+      email: 'juan.perez@ejemplo.com',
+    });
+
+    expect(resEmail.enviado).toBe(true);
+    expect(resEmail.veredicto.permitido).toBe(true);
+    expect(emailSpy).toHaveBeenCalledTimes(1);
   });
 });

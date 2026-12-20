@@ -153,7 +153,42 @@ export async function enviarConCumplimiento(
     return { veredicto, enviado: false, sendResult: null };
   }
 
-  const dryRun = intento.dryRun ?? ctx.config.dryRun;
+  // Supresión del contacto (opt-out / "número equivocado"): nunca se despacha
+  // a un contacto suprimido, en ningún perfil (cobranza y comunicación).
+  // Lectura directa: src/legal no importa de src/comunicacion (aislamiento de
+  // dominios, tests/comunicacionAislamiento.test.ts).
+  let suprimido = false;
+  try {
+    const row = await ctx.env.DB.prepare(
+      `SELECT id FROM comm_suppressions WHERE tenant_id = ? AND contacto = ? LIMIT 1`
+    )
+      .bind(ctx.tenantId, intento.destinatario)
+      .first<{ id: string }>();
+    suprimido = Boolean(row);
+  } catch {
+    // Fail-closed: si no se puede leer la lista, no se envía.
+    suprimido = true;
+  }
+  if (suprimido) {
+    await logEvent(ctx, 'envio.bloqueado_supresion', {
+      caseId: contexto.caseId ?? null,
+      clientId: intento.clienteId,
+      payload: { canal: intento.canal, destinatario: intento.destinatario, perfil, motivo: 'suprimido' },
+    });
+    return {
+      veredicto: {
+        permitido: false,
+        mensaje: intento.mensaje,
+        violaciones: [],
+        bloqueadoPor: 'suprimido',
+        requiereHumano: false,
+      },
+      enviado: false,
+      sendResult: null,
+    };
+  }
+
+  const dryRun = intento.dryRun === true || ctx.config.dryRun;
   const credenciales = mergeChannelCredentials(ctx.channels);
 
   let sendResult: SendResult | null = null;

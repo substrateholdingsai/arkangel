@@ -213,6 +213,80 @@ describe('inbound: IA de entrada', () => {
     });
   });
 
+  describe('después de "número equivocado"', () => {
+    it('un caso nuevo del mismo cliente no envía por ese número (ni siquiera respuesta automática)', async () => {
+      classifyInboundMock.mockResolvedValue({
+        intent: 'numero_equivocado',
+        confidence: 0.9,
+        montoPrometidoCents: null,
+        fechaPrometida: null,
+        requiereHumano: true,
+        molesto: false,
+        resumen: 'numero equivocado',
+        source: 'ai',
+      });
+
+      let selectsSupresion = 0;
+      const env = ctxEnv();
+      const db = env.DB as any;
+      db.prepare = (sql: string) => {
+        const s = sql.trim();
+        const bindMock = (...args: any[]) => {
+          if (
+            s.includes('comm_suppressions') &&
+            !s.includes('INSERT') &&
+            args[1] === '+525511110001'
+          ) {
+            selectsSupresion++;
+          }
+          const primero = async () => {
+            if (
+              s.includes('comm_suppressions') &&
+              !s.includes('INSERT') &&
+              args[1] === '+525511110001'
+            ) {
+              return { id: 'supp_t_1_+525511110001_blocked' };
+            }
+            return defaultDbFirst(sql);
+          };
+          return {
+            run: async () => ({ success: true }),
+            first: primero,
+            all: primero,
+          };
+        };
+        return { ...bindMock(), bind: bindMock };
+      };
+
+      // 1. El deudor dice "número equivocado": se suprime solo ese contacto.
+      const primero = await handleInbound(env, inboundSms('Hola, no soy yo, número equivocado.'));
+      expect(primero.handled).toBe(true);
+      expect(selectsSupresion).toBe(0);
+
+      // 2. Nuevo caso del mismo cliente: pide_info por SMS → bloqueado por supresión.
+      classifyInboundMock.mockResolvedValue({
+        intent: 'pide_info',
+        confidence: 0.9,
+        montoPrometidoCents: null,
+        fechaPrometida: null,
+        requiereHumano: false,
+        molesto: false,
+        resumen: 'pide info',
+        source: 'ai',
+      });
+      draftReplyMock.mockResolvedValue('Un asesor le contactará.');
+
+      const result = await handleInbound(env, inboundSms('¿cuánto debo?'));
+
+      expect(result.handled).toBe(true);
+      expect(result.intent).toBe('pide_info');
+      expect(result.replied).toBe(false);
+      expect(sendSmsMock).not.toHaveBeenCalled();
+      // despacho leyó comm_suppressions antes de intentar el envío.
+      expect(selectsSupresion).toBe(1);
+    });
+  });
+
   describe('dos clientes con el mismo número', () => {
     it('no responde automáticamente y deja el caso a humano', async () => {
       classifyInboundMock.mockResolvedValue({

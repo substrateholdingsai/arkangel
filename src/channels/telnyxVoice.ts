@@ -826,6 +826,26 @@ export function parseTelnyxVoiceEvent(payload: unknown): TelnyxVoiceEvent | null
 }
 
 /**
+ * Extrae el texto de los turnos del asistente de un transcript de Telnyx
+ * con turnos por rol. Si no es un arreglo de turnos parseable, se devuelve
+ * el texto tal cual (fail-closed: se evalúa todo el transcript).
+ */
+function turnosDelAsistente(transcript: string): string {
+  try {
+    const parsed = JSON.parse(transcript);
+    const turnos = Array.isArray(parsed)
+      ? parsed
+      : (parsed?.turnos ?? parsed?.transcript ?? []);
+    return (turnos as Array<{ role?: string | null; text?: string | null }>)
+      .filter((t) => t && t.role === 'assistant' && t.text)
+      .map((t) => t!.text!)
+      .join(' ');
+  } catch {
+    return transcript;
+  }
+}
+
+/**
  * Procesa un evento de webhook de Telnyx Voice (Call Control v2)
  * Manejando inicio, contestación, AMD (buzón vs humano), grabaciones legales y cuelgue.
  */
@@ -998,15 +1018,32 @@ export async function processTelnyxVoiceEvent(
       const summaryText = event.summary || event.transcript || '';
       if (summaryText && caseId) {
         // Telnyx entrega la transcripción/resumen al terminar la llamada
-        // (event.call.conversation.ended trae transcript o summary). Se evalúa
-        // lo que dijo el asistente (perfil cobranza, respuesta exenta de
-        // presión/horario) y cualquier violación —incluido SANITIZE— escala a
-        // humano. No se evalúa lo que dice el deudor.
+        // (event.call.conversation.ended trae transcript o summary). Cuando el
+        // transcript trae los turnos por rol, se evalúa solo lo que dijo el
+        // asistente: lo que dice el deudor nunca escala. Si solo llega el
+        // resumen, se evalúa con identidadDicha: true porque la identidad se
+        // dijo al inicio de la llamada (regla 1.1). Cualquier violación —
+        // incluido SANITIZE — escala a humano.
         const legal = configLegal(ctx);
+
+        let textoAEvaluar = '';
+        let identidadDicha = false;
+        if (event.transcript) {
+          textoAEvaluar = turnosDelAsistente(event.transcript);
+          // El asistente dijo la identidad en su primera frase (saludo de la
+          // llamada); la regla 1.1 no la vuelve a exigir sobre sus turnos.
+          identidadDicha = true;
+        } else if (event.summary) {
+          textoAEvaluar = event.summary;
+          // Solo llega el resumen: la identidad se dijo al inicio de la llamada,
+          // por lo que la regla 1.1 no vuelve a exigirla en el resumen.
+          identidadDicha = true;
+        }
+
         const veredictoTranscripcion = evaluarMensaje({
           ahora: new Date(),
           canal: 'voz',
-          mensaje: summaryText,
+          mensaje: textoAEvaluar,
           nombreLegal: legal.nombreLegal,
           condusef: legal.condusef,
           clienteId: clientId ?? `cli_${caseId}`,
@@ -1024,6 +1061,7 @@ export async function processTelnyxVoiceEvent(
           caseId,
           esRespuesta: false,
           respuestaExenta: true,
+          identidadDicha,
         });
 
         if (veredictoTranscripcion.violaciones.length > 0) {

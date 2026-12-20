@@ -47,6 +47,7 @@ import {
   upsertContractCfdi,
 } from '../services/contratos';
 import { listPendingDebts, markDebtStatus } from '../services/deudas';
+import { estaSuprimido } from '../services/comunicacion';
 import { logEvent } from '../services/eventos';
 import {
   countContactos24h,
@@ -747,6 +748,20 @@ api.post('/cases/:id/call', async (c) => {
     const targetPhone = client?.phone ?? item.phone;
     if (!targetPhone) {
       return c.json({ ok: false, error: 'El deudor no tiene número telefónico registrado.' }, 400);
+    }
+
+    // Si el deudor dijo "número equivocado" (o cualquier opt-out), el contacto
+    // está suprimido: nunca se marca ese número aunque el caso vuelva a 'ready'
+    // y se cree otro caso del mismo cliente.
+    if (await estaSuprimido(ctx.env, ctx.tenantId, targetPhone)) {
+      return c.json(
+        {
+          ok: false,
+          error: 'Llamada bloqueada: el contacto está en lista de supresión / opt-out.',
+          regla: 'suprimido',
+        },
+        422
+      );
     }
 
     let callControlId: string | undefined;
