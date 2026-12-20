@@ -32,7 +32,7 @@ function leerTokenSesion(c: { req: { header: (name: string) => string | undefine
  * coincida con el caso solicitado. Sin token → 401 con código -32001.
  */
 async function exigirSesionDeCaso(
-  c: { env: Env; req: { header: (name: string) => string | undefined } },
+  c: { env: Env; req: { header: (name: string) => string | undefined; raw: Request } },
   caseId: string
 ): Promise<{ ok: true; claim: ClaimSesionPortal } | { ok: false; response: Response }> {
   const token = leerTokenSesion(c);
@@ -51,6 +51,10 @@ async function exigirSesionDeCaso(
   }
   if (claim.caseId !== caseId) {
     return { ok: false, response: errorUnauthorized('La sesión no corresponde al caso solicitado.', -32001) };
+  }
+  const ctx = await resolveTenantContextDeRequest(c.env, c.req.raw);
+  if (claim.tenantId !== ctx.tenantId) {
+    return { ok: false, response: errorUnauthorized('La sesión no pertenece al tenant del caso.', -32001) };
   }
   return { ok: true, claim };
 }

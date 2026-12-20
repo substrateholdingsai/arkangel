@@ -274,7 +274,7 @@ async function tenantDelPrincipal(
     }
 
     if (!ref.tenantId && !ref.tenantSlug) {
-      return cargarTenant(env, { tenantId: principal.tenantId });
+  return cargarTenant(env, { tenantId: principal.tenantId ?? undefined });
     }
 
     const solicitado = await tenantDeCabecera(env, ref);
@@ -287,9 +287,28 @@ async function tenantDelPrincipal(
     return solicitado;
   }
 
-  // Plataforma y servicios: la cabecera acota el trabajo; sin cabecera, el
-  // tenant por defecto de la plataforma.
-  return cargarTenant(env, ref);
+  // Plataforma: la cabecera acota; sin cabecera, el tenant por defecto.
+  if (principal.kind === 'platform') {
+    return cargarTenant(env, ref);
+  }
+
+  // Anónimo sin credenciales: la cabecera solo puede acotar el contexto
+  // (no tiene scopes, así que no puede leer datos). No se valida contra
+  // ningún tenant del principal porque no tiene uno.
+  if (principal.kind === 'anonymous') {
+    return cargarTenant(env, ref);
+  }
+
+  // Servicios (apikey, oauth): el tenant SIEMPRE es el del principal.
+  // La cabecera nunca puede apuntar a otro tenant; si lo hace, 403.
+  if (ref.tenantId || ref.tenantSlug) {
+    const solicitado = await tenantDeCabecera(env, ref);
+    if (!solicitado || solicitado.id !== principal.tenantId) {
+      throw new TenantMismatchError(principal.tenantId, solicitado?.id ?? null);
+    }
+    return solicitado;
+  }
+  return cargarTenant(env, { tenantId: principal.tenantId ?? undefined });
 }
 
 /**
@@ -318,9 +337,15 @@ async function tenantDeCabecera(env: Env, ref: ReferenciaTenant): Promise<Tenant
  * su alcance es transversal por diseño (y queda auditado).
  */
 function acotarPrincipal(principal: Principal, tenant: Tenant): Principal {
-  if (principal.kind !== 'apikey') return principal;
-  if (principal.tenantId === tenant.id) return principal;
-  return { ...principal, tenantId: tenant.id };
+  // apikey y oauth ya traen su tenant acotado: nunca se reescribe.
+  if (principal.kind === 'apikey' || principal.kind === 'oauth') {
+    if (principal.tenantId && principal.tenantId !== tenant.id) {
+      throw new TenantMismatchError(principal.tenantId, tenant.id);
+    }
+    return principal;
+  }
+  // Plataforma, usuario y anónimo no se reacotan aquí.
+  return principal;
 }
 
 /**

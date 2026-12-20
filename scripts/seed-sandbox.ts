@@ -17,6 +17,13 @@ import { randomUUID, createHash } from 'crypto';
 const DB = 'arkangel-cobranza-db';
 const ENV = 'sandbox';
 
+// Negativa explícita a --remote: nunca tocar producción.
+const args = process.argv.slice(2);
+if (args.includes('--remote')) {
+  console.error('ERROR: seed-sandbox no puede ejecutarse con --remote (riesgo de producción).');
+  process.exit(1);
+}
+
 function d1Execute(sql: string): void {
   execSync(
     `npx wrangler d1 execute ${DB} --env ${ENV} --local --sql "${sql.replace(/"/g, '\\"')}"`,

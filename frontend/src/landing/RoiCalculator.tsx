@@ -22,7 +22,7 @@ export const RoiCalculator: React.FC = () => {
 
   // Fiscal deduction shield (ISR on uncollected accounts with proof of exhaustion)
   const uncollectedBalance = portfolioAmount - arkangelRecoveryMXN;
-  const fiscalShieldMXN = uncollectedBalance * 0.3;
+  const fiscalShieldMXN = uncollectedBalance * 0;
 
   const formatMXN = (val: number) => {
     return val.toLocaleString('es-MX', {

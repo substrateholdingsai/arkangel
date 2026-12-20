@@ -26,12 +26,12 @@ INSERT OR REPLACE INTO clients (
   id, tenant_id, name, phone, email, curp,
   whatsapp_opt_in, sms_opt_in, email_opt_in, do_not_disturb, source, created_at, updated_at
 ) VALUES
-  ('cli_demo_01', 't_arkangel', 'Juan Pérez Demo', '+525500000001', 'juan.perez@example.com', 'DEMO990101HDFRXX09', 1, 1, 1, 0, 'csv', datetime('now', '-2 hours'), datetime('now')),
-  ('cli_demo_02', 't_arkangel', 'María González Demo', '+525500000002', 'maria.gonzalez@example.com', 'DEMO910823MDFNXX04', 1, 1, 1, 0, 'csv', datetime('now', '-2 hours'), datetime('now')),
-  ('cli_demo_03', 't_arkangel', 'Carlos Ruiz Demo', '+523300000003', 'carlos.ruiz@example.com', 'DEMO791105HNLTRX02', 1, 1, 1, 0, 'csv', datetime('now', '-2 hours'), datetime('now')),
-  ('cli_demo_04', 't_arkangel', 'Ana Torres Demo', '+528100000004', 'ana.torres@example.com', 'DEMO880219MJCVZR07', 1, 1, 1, 0, 'csv', datetime('now', '-2 hours'), datetime('now')),
-  ('cli_demo_05', 't_arkangel', 'Luis Herrera Demo', '+525500000005', 'luis.herrera@example.com', 'DEMO940630HDFMXX01', 1, 1, 1, 0, 'csv', datetime('now', '-2 hours'), datetime('now')),
-  ('cli_demo_06', 't_arkangel', 'Elena Vargas Demo', '+528100000006', 'elena.vargas@example.com', 'DEMO871214MDFRRC05', 1, 1, 1, 0, 'csv', datetime('now', '-2 hours'), datetime('now'));
+  ('cli_demo_01', 't_arkangel', 'Juan Pérez Demo', '+520550000001', 'juan.perez@example.com', 'DEMO990101HDFRXX09', 1, 1, 1, 0, 'csv', datetime('now', '-2 hours'), datetime('now')),
+  ('cli_demo_02', 't_arkangel', 'María González Demo', '+520550000002', 'maria.gonzalez@example.com', 'DEMO910823MDFNXX04', 1, 1, 1, 0, 'csv', datetime('now', '-2 hours'), datetime('now')),
+  ('cli_demo_03', 't_arkangel', 'Carlos Ruiz Demo', '+520330000003', 'carlos.ruiz@example.com', 'DEMO791105HNLTRX02', 1, 1, 1, 0, 'csv', datetime('now', '-2 hours'), datetime('now')),
+  ('cli_demo_04', 't_arkangel', 'Ana Torres Demo', '+520810000004', 'ana.torres@example.com', 'DEMO880219MJCVZR07', 1, 1, 1, 0, 'csv', datetime('now', '-2 hours'), datetime('now')),
+  ('cli_demo_05', 't_arkangel', 'Luis Herrera Demo', '+520550000005', 'luis.herrera@example.com', 'DEMO940630HDFMXX01', 1, 1, 1, 0, 'csv', datetime('now', '-2 hours'), datetime('now')),
+  ('cli_demo_06', 't_arkangel', 'Elena Vargas Demo', '+520810000006', 'elena.vargas@example.com', 'DEMO871214MDFRRC05', 1, 1, 1, 0, 'csv', datetime('now', '-2 hours'), datetime('now'));
 
 -- 3. Contratos vigentes con CLABE autorizada y tasa anual pactada (Reglas 3.2, 4.2 y 8.1)
 DELETE FROM contracts WHERE id IN ('con_demo_01', 'con_demo_02', 'con_demo_03', 'con_demo_04', 'con_demo_05', 'con_demo_06');

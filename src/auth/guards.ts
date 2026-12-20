@@ -29,6 +29,7 @@ import {
   type Principal,
 } from './principal';
 import { scopesForRole, type Role, type Scope } from './scopes';
+import { resolveApiKey } from '../services/apiKeys';
 
 /** De dónde salió el principal de la petición. */
 export type OrigenPrincipal = 'session' | 'token';
@@ -107,6 +108,17 @@ export async function resolverPrincipalDetallado(
       tenantId: principalToken.tenantId,
     };
   }
+
+  // Llave de API de tenant (Authorization: Bearer ak_... o X-API-Key: ak_...).
+  const principalApiKey = await principalDeApiKey(env, request);
+  if (principalApiKey) {
+    return {
+      principal: principalApiKey.principal,
+      origen: principalApiKey.origen,
+      tenantId: principalApiKey.tenantId,
+    };
+  }
+
   return { principal: null, motivo: 'unauthorized', status: 401 };
 }
 
@@ -279,6 +291,35 @@ async function principalDeTokenDeMaquina(
     tieneToken: true,
   });
   return null;
+}
+
+/**
+ * Principal de una llave de API de tenant.
+ *
+ * La llave puede venir en `Authorization: Bearer ak_...` o en `X-API-Key: ak_...`.
+ * El tenant es siempre el de la llave (nunca de la cabecera).
+ */
+async function principalDeApiKey(
+  env: Env,
+  request: Request
+): Promise<PrincipalResuelto | null> {
+  let key = extractToken(request);
+  if (!key) {
+    key = request.headers.get('x-api-key') ?? null;
+  }
+  if (!key) return null;
+
+  const row = await resolveApiKey(env, key);
+  if (!row) return null;
+
+  const principal: Principal = {
+    kind: 'apikey',
+    actorId: row.id,
+    tenantId: row.tenant_id,
+    role: 'service_readonly',
+    scopes: new Set<Scope>(row.scopes as Scope[]),
+  };
+  return { principal, origen: 'token', tenantId: row.tenant_id };
 }
 
 /**

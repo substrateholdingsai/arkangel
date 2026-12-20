@@ -57,10 +57,42 @@
         {
           "binding": "DB",
           "database_name": "arkangel-cobranza-db-sandbox",
-          "database_id": "5955313e-eadd-4658-874c-3366c1d24c24",
+          // database_id intencionadamente vacío: no apunta a la base de
+          // producción. Pavel debe crear la base de sandbox y poner su id aquí
+          // antes de hacer deploy --remote --env sandbox.
+          "database_id": "",
           "migrations_dir": "migrations"
         }
-      ]
+      ],
+      "kv_namespaces": [{ "binding": "KV", "id": "placeholder-sandbox-kv-id" }],
+      "r2_buckets": [
+        { "binding": "R2", "bucket_name": "placeholder-sandbox-r2-bucket" },
+        { "binding": "HERMES_MEMORY_BUCKET", "bucket_name": "placeholder-sandbox-hermes-bucket" }
+      ],
+      "queues": {
+        "producers": [{ "binding": "COBRANZA_QUEUE", "queue": "placeholder-sandbox-cobranza-queue" }],
+        "consumers": [
+          {
+            "queue": "placeholder-sandbox-cobranza-queue",
+            "max_batch_size": 10,
+            "max_batch_timeout": 30,
+            "max_retries": 3,
+            "dead_letter_queue": "placeholder-sandbox-cobranza-dlq"
+          },
+        ],
+      },
+      "ai": { "binding": "AI" },
+      "durable_objects": {
+        "bindings": [
+          { "name": "CALL_LOCK", "class_name": "CallLockDO" },
+          { "name": "RATE_LIMITER", "class_name": "RateLimiterDO" },
+          { "name": "CALL_SESSION", "class_name": "CallSessionDO" },
+          { "name": "HERMES_SANDBOX", "class_name": "HermesSandboxDO" },
+          { "name": "FREQUENCY_CAP", "class_name": "FrequencyCapDO" },
+          { "name": "CAMPAIGN_RUNNER", "class_name": "CampaignRunnerDO" },
+          { "name": "TRUNK_GOVERNOR", "class_name": "TrunkGovernorDO" }
+        ]
+      }
     }
   },
   "ai": { "binding": "AI" },

@@ -15,7 +15,7 @@
 
 import { Hono } from 'hono';
 import { logger } from '../lib/logger';
-import { resolveTenantContextDeRequest } from '../tenancy/context';
+import { resolveTenantContextDeRequest, TenantMismatchError } from '../tenancy/context';
 import {
   canActOnTenant,
   hasScope,
@@ -26,6 +26,8 @@ import { configLegal } from '../legal/config';
 import { catalogoReglas } from '../legal/motor';
 import { logEventForTenant } from '../services/eventos';
 import { maskPhone } from '../lib/phone';
+import { readFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import { nowIso } from '../services/db';
 import type { Env } from '../types/env';
 import type { AuthVars } from '../auth/middleware';
@@ -35,72 +37,27 @@ export const mcp = new Hono<{ Bindings: Env; Variables: AuthVars }>();
 
 const MCP_PROTOCOL_VERSION = '2026-07-28';
 
-const SKILL_TEXTO = `# Skill del operador — Arkangel MCP (v1, solo lectura)
-
-**Versión:** 1.0.0  
-**Ámbito:** consola de operadores de despachos de cobranza.  
-**Estado:** solo lectura. Las herramientas de escritura (\`send_message\`, \`run_campaign\`, \`place_voice_call\`, \`quote_settlement\`, …) llegan en la Orden 5, sobre \`enviarConCumplimiento\` y con una cola de aprobación humana.
-
----
-
-## 1. Primero sandbox / dry_run
-
-Nunca operes sobre cartera real sin confirmación humana explícita. En entorno \`sandbox\` los adaptadores de canal (WhatsApp, SMS, email, voz) no hacen red pase lo que pase. El motor legal funciona en modo dry-run para previsiones: \`preview_message\` evalúa y devuelve violaciones, pero **no envía nada y no guarda token de envío**.
-
----
-
-## 2. El motor legal decide qué está permitido
-
-El agente **propone**; el motor legal **decide**. Cada regla de esta skill ya la aplica el Worker: motor legal, scopes de la llave/token OAuth, enmascaramiento de datos del deudor y el gate de envío. La skill guía, no protege: si la skill y el código discrepan, gana el código.
-
-Nunca intentes rodear el gate: no firmes mensajes, no reintentes un bloqueo cambiando el canal, no uses credenciales de otro tenant.
-
----
-
-## 3. Identidad del remitente (regla 1.1)
-
-- **Acreedor directo:** escribe en su propio nombre (razón social del tenant).
-- **Despacho de terceros:** siempre se identifica como despacho de cobranza y nombra al acreedor por cuenta de quien cobra.
-- **Nunca** se presenta como abogado ni como autoridad judicial.
-
-Negociación y montos: fuera de WhatsApp (canales adecuados y con el consentimiento del titular).
-
----
-
-## 4. Evidencia por acción
-
-Cada acción queda registrada (evento de auditoría con tenant, principal, tool, argumentos sin PII y resultado), visible en \`audit_day\`. La CLABE de liquidación solo se comunica tras un acuerdo válido (convenio aceptado dentro del margen autorizado por el tenant).
-
----
-
-## 5. Qué NO hacer
-
-- Amenazar, intimidar o coercitivo.
-- Contactar a terceros o hacer referencias a terceros.
-- Revelar la deuda a quien no sea el titular de la deuda.
-- Prometer quitas o plazos que el tenant no haya autorizado (respeta \`a2a_max_discount_pct\` y \`a2a_max_installments\`).
-- Suplantar identidad legal del tenant.
-
----
-
-## 6. Cómo usar las tools de esta v1 (recorrido sugerido)
-
-1. \`get_daily_overview\` — estado del día del tenant.
-2. \`list_cases\` — casos con deudor enmascarado.
-3. \`get_contact_eligibility\` — ¿se puede contactar hoy? (motor legal, dry-run).
-4. \`preview_message\` — borrador → texto saneado + violaciones; si hay \`legal_blocked\`, no envíes.
-5. \`get_case_workspace\` / \`get_payment_status\` — contexto del caso y pagos.
-6. \`list_legal_rules\` — catálogo de reglas aplicables.
-7. \`audit_day\` — qué se hizo hoy y quién lo hizo.
-
-La escritura (envío de mensajes, campañas, llamadas de voz, quitas) llega en la Orden 5, solo tras aprobación humana que marque el nivel de operación.
-`;
-
 const SKILL_URI = 'skill://arkangel/operador';
 const SKILL_PROMPT_NAME = 'operador-skill';
 
-function skillTexto(): string {
-  return SKILL_TEXTO;
+/** Ruta del archivo versionado de la skill. */
+const SKILL_PATH = join(process.cwd(), 'src/mcp/skill-operador/SKILL.md');
+
+/** Lee el texto de la skill desde el archivo versionado en el repo. */
+async function skillTextoDesdeArchivo(): Promise<string> {
+  try {
+    return await readFile(SKILL_PATH, 'utf-8');
+  } catch {
+    return '# Skill del operador — Arkangel MCP (v1, solo lectura)\n\nArchivo de skill no disponible.';
+  }
+}
+
+let skillTextoCache: string | null = null;
+async function skillTexto(): Promise<string> {
+  if (skillTextoCache === null) {
+    skillTextoCache = await skillTextoDesdeArchivo();
+  }
+  return skillTextoCache;
 }
 
 /* ── Resolución del principal: OAuth 2.1 o llave de API ─────────────── */
@@ -149,6 +106,25 @@ async function resolverPrincipalMCP(
   }
 
   return null;
+}
+
+/** 401 con WWW-Authenticate: Bearer (RFC 6750 + MCP Authorization). */
+function unauthorizedMCP(id: unknown, appUrl: string | undefined): Response {
+  const base = appUrl ?? 'https://arkangel.arksystems.site';
+  return new Response(
+    JSON.stringify({
+      jsonrpc: '2.0',
+      id: id ?? null,
+      error: { code: -32001, message: 'credencial_requerida: token OAuth 2.1 o llave de API de tenant' },
+    }),
+    {
+      status: 401,
+      headers: {
+        'content-type': 'application/json',
+        'WWW-Authenticate': `Bearer realm="arkangel-mcp", resource_metadata="${base}/.well-known/oauth-protected-resource"`,
+      },
+    }
+  );
 }
 
 function requiereScope(principal: Principal, scope: Scope): Response | null {
@@ -234,6 +210,10 @@ function jsonRpcResponse(id: unknown, body: Record<string, unknown>, status: num
   });
 }
 
+function jsonRpcResult(id: unknown, result: unknown, status = 200): Response {
+  return jsonRpcResponse(id, { result }, status);
+}
+
 /* ── Montaje del router ─────────────────────────────────────────────── */
 
 mcp.post('/', async (c) => {
@@ -251,7 +231,7 @@ mcp.post('/', async (c) => {
 
   const resuelto = await resolverPrincipalMCP(c.env, c.req.raw);
   if (!resuelto) {
-    return jsonRpcResponse(id, { error: { code: -32001, message: 'credencial_requerida: token OAuth 2.1 o llave de API de tenant' } }, 401);
+    return unauthorizedMCP(id, c.env.APP_URL);
   }
 
   const { principal, tenantId } = resuelto;
@@ -259,16 +239,24 @@ mcp.post('/', async (c) => {
     return jsonRpcResponse(id, { error: { code: -32001, message: 'tenant_forbidden' } }, 403);
   }
 
-  const ctx = await resolveTenantContextDeRequest(c.env, c.req.raw, { principal });
+  let ctx: any;
+  try {
+    ctx = await resolveTenantContextDeRequest(c.env, c.req.raw, { principal });
+  } catch (error: any) {
+    if (error instanceof TenantMismatchError) {
+      return jsonRpcResponse(id, { error: { code: -32001, message: 'tenant_forbidden' } }, 403);
+    }
+    throw error;
+  }
 
   /* ── initialize ── */
   if (method === 'initialize') {
-    return jsonRpcResponse(id, {
+    return jsonRpcResult(id, {
       protocolVersion: MCP_PROTOCOL_VERSION,
       capabilities: {
         tools: {},
-        resources: { uri: [SKILL_URI] },
-        prompts: { name: [SKILL_PROMPT_NAME] },
+        resources: {},
+        prompts: {},
       },
       serverInfo: { name: 'arkangel-mcp-operador', version: '1.0.0' },
       instructions:
@@ -280,12 +268,12 @@ mcp.post('/', async (c) => {
   }
 
   if (method === 'notifications/initialized') {
-    return new Response(null, { status: 204 });
+    return new Response(null, { status: 202 });
   }
 
   /* ── tools/list ── */
   if (method === 'tools/list') {
-    return jsonRpcResponse(id, {
+    return jsonRpcResult(id, {
       tools: [
         {
           name: 'get_daily_overview',
@@ -357,7 +345,7 @@ mcp.post('/', async (c) => {
   /* ── resources/list y prompts/list (skill de respaldo) ── */
 
   if (method === 'resources/list') {
-    return jsonRpcResponse(id, {
+    return jsonRpcResult(id, {
       resources: [
         {
           uri: SKILL_URI,
@@ -370,7 +358,7 @@ mcp.post('/', async (c) => {
   }
 
   if (method === 'prompts/list') {
-    return jsonRpcResponse(id, {
+    return jsonRpcResult(id, {
       prompts: [
         {
           name: SKILL_PROMPT_NAME,
@@ -384,8 +372,8 @@ mcp.post('/', async (c) => {
   if (method === 'resources/read') {
     const uri = params?.uri;
     if (uri === SKILL_URI) {
-      return jsonRpcResponse(id, {
-        contents: [{ uri: SKILL_URI, mimeType: 'text/markdown', text: skillTexto() }],
+      return jsonRpcResult(id, {
+        contents: [{ uri: SKILL_URI, mimeType: 'text/markdown', text: await skillTexto() }],
       }, 200);
     }
     return jsonRpcResponse(id, { error: { code: -32602, message: `Recurso no encontrado: ${uri}` } }, 400);
@@ -394,9 +382,10 @@ mcp.post('/', async (c) => {
   if (method === 'prompts/get') {
     const name = params?.name;
     if (name === SKILL_PROMPT_NAME) {
-      return jsonRpcResponse(id, {
-        description: skillTexto().slice(0, 200),
-        messages: [{ role: 'user', content: { type: 'text', text: skillTexto() } }],
+      const texto = await skillTexto();
+      return jsonRpcResult(id, {
+        description: texto.slice(0, 200),
+        messages: [{ role: 'user', content: { type: 'text', text: texto } }],
       }, 200);
     }
     return jsonRpcResponse(id, { error: { code: -32602, message: `Prompt no encontrado: ${name}` } }, 400);
@@ -421,7 +410,7 @@ mcp.post('/', async (c) => {
         const { dailyMetrics } = await import('../services/metricas');
         const metrics = await dailyMetrics(ctx, fecha);
         await registrarLlamadaMCP(c.env, tenantId, principal, 'get_daily_overview', { fecha }, 'ok');
-        return jsonRpcResponse(id, { result: { content: [{ type: 'text', text: JSON.stringify(metrics, null, 2) }] } }, 200);
+        return jsonRpcResult(id, { content: [{ type: 'text', text: JSON.stringify(metrics, null, 2) }] }, 200);
       }
 
       if (toolName === 'list_cases') {
@@ -434,7 +423,7 @@ mcp.post('/', async (c) => {
         const binds: unknown[] = [ctx.tenantId];
         if (estado) { sql += ` AND status = ?`; binds.push(estado); }
         sql += ` ORDER BY updated_at DESC LIMIT ?`; binds.push(limite);
-        const rows = await ctx.env.DB.prepare(sql).bind(...binds).all<any>();
+        const rows = await ctx.env.DB.prepare(sql).bind(...binds).all();
         const full = hasScope(principal, 'clients:read');
         const casos = (rows.results ?? []).map((row: any) => ({
           id: row.id,
@@ -449,7 +438,7 @@ mcp.post('/', async (c) => {
           }, full),
         }));
         await registrarLlamadaMCP(c.env, tenantId, principal, 'list_cases', { limite, estado, fullDatos: full }, 'ok');
-        return jsonRpcResponse(id, { result: { content: [{ type: 'text', text: JSON.stringify({ casos, total: casos.length, fullDatosCliente: full }, null, 2) }] } }, 200);
+        return jsonRpcResult(id, { content: [{ type: 'text', text: JSON.stringify({ casos, total: casos.length, fullDatosCliente: full }, null, 2) }] }, 200);
       }
 
       if (toolName === 'get_case_workspace') {
@@ -459,26 +448,26 @@ mcp.post('/', async (c) => {
         if (!caseId) return jsonRpcResponse(id, { error: { code: -32602, message: 'caseId requerido' } }, 400);
         const caseRow = await ctx.env.DB.prepare(
           `SELECT * FROM cases WHERE tenant_id = ? AND id = ? LIMIT 1`
-        ).bind(ctx.tenantId, caseId).first<any>();
+        ).bind(ctx.tenantId, caseId).first();
         if (!caseRow) return jsonRpcResponse(id, { error: { code: -32604, message: 'Caso no encontrado' } }, 404);
         const clientRow = await ctx.env.DB.prepare(
           `SELECT * FROM clients WHERE tenant_id = ? AND id = ? LIMIT 1`
-        ).bind(ctx.tenantId, caseRow.client_id).first<any>();
+        ).bind(ctx.tenantId, caseRow.client_id).first();
         const messages = await ctx.env.DB.prepare(
           `SELECT id, channel, direction, body, status, created_at FROM messages WHERE tenant_id = ? AND case_id = ? ORDER BY created_at DESC LIMIT 20`
-        ).bind(ctx.tenantId, caseId).all<any>();
+        ).bind(ctx.tenantId, caseId).all();
         const promises = await ctx.env.DB.prepare(
           `SELECT id, amount_cents, promised_date, status, confidence FROM promises WHERE tenant_id = ? AND case_id = ? ORDER BY created_at DESC LIMIT 10`
-        ).bind(ctx.tenantId, caseId).all<any>();
+        ).bind(ctx.tenantId, caseId).all();
         const full = hasScope(principal, 'clients:read');
         await registrarLlamadaMCP(c.env, tenantId, principal, 'get_case_workspace', { caseId, fullDatos: full }, 'ok');
-        return jsonRpcResponse(id, {
-          result: { content: [{ type: 'text', text: JSON.stringify({
+        return jsonRpcResult(id, {
+          content: [{ type: 'text', text: JSON.stringify({
             caso: { id: caseRow.id, caseDate: caseRow.case_date, amountCents: caseRow.amount_cents, status: caseRow.status, score: caseRow.score },
             cliente: enmascararCliente(clientRow, full),
             mensajes: (messages.results ?? []).map((m: any) => ({ id: m.id, canal: m.channel, direccion: m.direction, estado: m.status, fecha: m.created_at })),
             promesas: (promises.results ?? []).map((p: any) => ({ id: p.id, montoCents: p.amount_cents, fechaPrometida: p.promised_date, estado: p.status })),
-          }, null, 2)}] } }, 200);
+          }, null, 2)}]}, 200);
       }
 
       if (toolName === 'get_contact_eligibility') {
@@ -488,15 +477,15 @@ mcp.post('/', async (c) => {
         if (!caseId) return jsonRpcResponse(id, { error: { code: -32602, message: 'caseId requerido' } }, 400);
         const caseRow = await ctx.env.DB.prepare(
           `SELECT * FROM cases WHERE tenant_id = ? AND id = ? LIMIT 1`
-        ).bind(ctx.tenantId, caseId).first<any>();
+        ).bind(ctx.tenantId, caseId).first();
         if (!caseRow) return jsonRpcResponse(id, { error: { code: -32604, message: 'Caso no encontrado' } }, 404);
         const clientRow = await ctx.env.DB.prepare(
           `SELECT * FROM clients WHERE tenant_id = ? AND id = ? LIMIT 1`
-        ).bind(ctx.tenantId, caseRow.client_id).first<any>();
+        ).bind(ctx.tenantId, caseRow.client_id).first();
         if (!clientRow) return jsonRpcResponse(id, { error: { code: -32604, message: 'Cliente no encontrado' } }, 404);
         const contactos24h = await ctx.env.DB.prepare(
           `SELECT COUNT(*) AS total FROM messages WHERE tenant_id = ? AND client_id = ? AND direction = 'outbound' AND created_at > datetime('now', '-24 hours')`
-        ).bind(ctx.tenantId, caseRow.client_id).first<{ total: number }>();
+        ).bind(ctx.tenantId, caseRow.client_id).first();
         const config = configLegal(ctx);
         const ahora = new Date();
         const enHorario = ahora.getHours() >= config.horaInicio && ahora.getHours() < config.horaFin;
@@ -531,7 +520,7 @@ mcp.post('/', async (c) => {
           enHorario, elegible, motivos,
         };
         await registrarLlamadaMCP(c.env, tenantId, principal, 'get_contact_eligibility', { caseId, fullDatos: hasScope(principal, 'clients:read') }, 'ok');
-        return jsonRpcResponse(id, { result: { content: [{ type: 'text', text: JSON.stringify(payload, null, 2) }] } }, 200);
+        return jsonRpcResult(id, { content: [{ type: 'text', text: JSON.stringify(payload, null, 2) }] }, 200);
       }
 
       if (toolName === 'list_legal_rules') {
@@ -539,7 +528,7 @@ mcp.post('/', async (c) => {
         if (denegado) return denegado;
         const reglas = catalogoReglas();
         await registrarLlamadaMCP(c.env, tenantId, principal, 'list_legal_rules', {}, 'ok');
-        return jsonRpcResponse(id, { result: { content: [{ type: 'text', text: JSON.stringify({ reglas, total: reglas.length }, null, 2) }] } }, 200);
+        return jsonRpcResult(id, { content: [{ type: 'text', text: JSON.stringify({ reglas, total: reglas.length }, null, 2) }] }, 200);
       }
 
       if (toolName === 'get_payment_status') {
@@ -549,21 +538,21 @@ mcp.post('/', async (c) => {
         if (!caseId) return jsonRpcResponse(id, { error: { code: -32602, message: 'caseId requerido' } }, 400);
         const caseRow = await ctx.env.DB.prepare(
           `SELECT id, amount_cents, status, pago_reportado_at FROM cases WHERE tenant_id = ? AND id = ? LIMIT 1`
-        ).bind(ctx.tenantId, caseId).first<any>();
+        ).bind(ctx.tenantId, caseId).first();
         if (!caseRow) return jsonRpcResponse(id, { error: { code: -32604, message: 'Caso no encontrado' } }, 404);
         const deudas = await ctx.env.DB.prepare(
           `SELECT id, amount_cents, status, due_date FROM debts WHERE tenant_id = ? AND client_id = (SELECT client_id FROM cases WHERE id = ? AND tenant_id = ? LIMIT 1)`
-        ).bind(ctx.tenantId, caseId, ctx.tenantId).all<any>();
+        ).bind(ctx.tenantId, caseId, ctx.tenantId).all();
         const promesas = await ctx.env.DB.prepare(
           `SELECT id, amount_cents, promised_date, status FROM promises WHERE tenant_id = ? AND case_id = ? ORDER BY created_at DESC LIMIT 10`
-        ).bind(ctx.tenantId, caseId).all<any>();
+        ).bind(ctx.tenantId, caseId).all();
         await registrarLlamadaMCP(c.env, tenantId, principal, 'get_payment_status', { caseId }, 'ok');
-        return jsonRpcResponse(id, {
-          result: { content: [{ type: 'text', text: JSON.stringify({
+        return jsonRpcResult(id, {
+          content: [{ type: 'text', text: JSON.stringify({
             caseId, montoCents: caseRow.amount_cents, estado: caseRow.status, pagoReportadoAt: caseRow.pago_reportado_at,
             deudas: (deudas.results ?? []).map((d: any) => ({ id: d.id, montoCents: d.amount_cents, estado: d.status, vencimiento: d.due_date })),
             promesas: (promesas.results ?? []).map((p: any) => ({ id: p.id, montoCents: p.amount_cents, fechaPrometida: p.promised_date, estado: p.status })),
-          }, null, 2)}] } }, 200);
+          }, null, 2)}]}, 200);
       }
 
       if (toolName === 'audit_day') {
@@ -572,10 +561,10 @@ mcp.post('/', async (c) => {
         const fecha = String(args.fecha ?? new Date().toISOString().slice(0, 10));
         const events = await ctx.env.DB.prepare(
           `SELECT id, type, case_id, client_id, payload, created_at FROM events WHERE tenant_id = ? AND created_at LIKE ? ORDER BY created_at DESC LIMIT 100`
-        ).bind(ctx.tenantId, `${fecha}%`).all<any>();
+        ).bind(ctx.tenantId, `${fecha}%`).all();
         await registrarLlamadaMCP(c.env, tenantId, principal, 'audit_day', { fecha }, 'ok');
-        return jsonRpcResponse(id, {
-          result: { content: [{ type: 'text', text: JSON.stringify({ fecha, total: (events.results ?? []).length, eventos: events.results ?? [] }, null, 2) }] } }, 200);
+        return jsonRpcResult(id, {
+          content: [{ type: 'text', text: JSON.stringify({ fecha, total: (events.results ?? []).length, eventos: events.results ?? [] }, null, 2)}]}, 200);
       }
 
       if (toolName === 'preview_message') {
@@ -627,7 +616,7 @@ mcp.post('/', async (c) => {
           enviado: false,
         };
         await registrarLlamadaMCP(c.env, tenantId, principal, 'preview_message', { canal, esRespuesta, mensajeLargo: mensaje.length }, 'ok');
-        return jsonRpcResponse(id, { result: { content: [{ type: 'text', text: JSON.stringify(resultado, null, 2) }] } }, 200);
+        return jsonRpcResult(id, { content: [{ type: 'text', text: JSON.stringify(resultado, null, 2) }] }, 200);
       }
 
       return jsonRpcResponse(id, { error: { code: -32601, message: `Tool no encontrada: ${toolName}` } }, 404);

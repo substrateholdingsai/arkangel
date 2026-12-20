@@ -163,7 +163,7 @@ export const TechnicalWhitepaperModal: React.FC<TechnicalWhitepaperModalProps> =
               <div className="space-y-3">
                 <div className="p-3 rounded-lg bg-slate-950 border border-slate-800">
                   <span className="font-bold text-emerald-400">
-                    Código de Comercio Art. 1298-A (Prueba Plena Judicial):
+                    Código de Comercio Art. 1298-A (mensajes de datos):
                   </span>
                   <div className="text-xs text-slate-300 mt-1">
                     El juez de oralidad mercantil debe reconocer pleno valor a los mensajes de datos

@@ -342,7 +342,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
               Marco Normativo
             </div>
             <ul className="space-y-1.5 text-slate-400">
-              <li>NOM-151-SCFI-2016 (Prueba Plena)</li>
+              <li>NOM-151-SCFI-2016 (constancia de mensajes de datos)</li>
               <li>NOM-184-SCFI-2018 (Frecuencia)</li>
               <li>Código de Comercio (Art. 1298-A)</li>
               <li>Código Fiscal de la Fed. (Art. 69-B)</li>
@@ -398,9 +398,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
             © {new Date().getFullYear()} Arkangel LegalTech Platform. Todos los derechos reservados.
           </div>
           <div className="flex gap-4">
-            <a href="/privacidad" className="hover:text-slate-300">Aviso de Privacidad</a>
-            <a href="/terminos" className="hover:text-slate-300">Términos de Servicio</a>
-            <a href="/seguridad" className="hover:text-slate-300">Seguridad de la Información</a>
+            <span className="text-slate-500 text-xs">En preparación</span>
           </div>
         </div>
       </footer>

@@ -9,17 +9,14 @@ export function digitsOnly(raw: string | null | undefined): string {
 
 /**
  * Números obviamente ficticios (datos de demostración):
- *   · seis o más ceros seguidos,
- *   · los diez dígitos nacionales todos iguales,
- *   · línea nacional que empieza con 0000.
+ *   · la parte nacional empieza con 0 (no existe en la numeración de México).
  *
  * Dentro de sandbox se aceptan; fuera de sandbox el normalizador los rechaza
  * (devuelve null) para que ningún dato de demo salga por un canal real.
  */
 export function esNumeroDeDemo(digits: string): boolean {
-  if (/0{6,}/.test(digits)) return true;
   const nacional = digits.length > 10 ? digits.slice(-10) : digits;
-  return /^0{4}/.test(nacional) || /^(.)\1{9}$/.test(nacional);
+  return /^0/.test(nacional);
 }
 
 /**

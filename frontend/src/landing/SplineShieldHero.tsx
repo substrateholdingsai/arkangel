@@ -261,7 +261,7 @@ export const SplineShieldHero: React.FC<SplineShieldHeroProps> = ({ splineUrl })
               <span>NOM-151</span>
             </div>
             <div className="text-[11px] mt-0.5 text-slate-300 font-sans leading-tight">
-              Prueba Plena Judicial
+              Constancia NOM-151 con digest SHA-256
             </div>
           </button>
 

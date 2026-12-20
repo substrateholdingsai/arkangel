@@ -24,7 +24,7 @@ const COMPLIANCE_DATA: ComplianceItem[] = [
     traditionalRisk:
       'Capturas de pantalla de WhatsApp o correos sin firma son desechadas de inmediato por jueces mercantiles por vulnerabilidad a edición digital o falta de cadena de custodia.',
     arkangelGuarantee:
-      'Prueba Plena Judicial indiscutible. El juez mercantil tiene la obligación legal de otorgar pleno valor probatorio a cada requerimiento, convenio y notificación timbrada.',
+      'Constancias con resumen criptográfico SHA-256 y bitácora de custodia inmutable en la plataforma, verificables de forma independiente.',
     articles: [
       'Código de Comercio Art. 1298-A',
       'Código de Comercio Arts. 89 a 114',

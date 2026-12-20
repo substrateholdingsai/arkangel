@@ -1278,7 +1278,7 @@ export function OperatorDrawer({
                               </span>
                               {cert.pscComplianceLevel === 'modo_a_pleno' ? (
                                 <span className="rounded bg-emerald-600 text-white text-[9px] font-bold px-1.5 py-0.2 uppercase">
-                                  ATEB PSC
+                                  PSC Oficial
                                 </span>
                               ) : (
                                 <span className="rounded bg-slate-200 text-slate-700 text-[9px] font-medium px-1.5 py-0.2 uppercase">

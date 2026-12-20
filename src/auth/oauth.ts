@@ -19,6 +19,7 @@
 import { sha256, randomToken } from '../auth/native';
 import { newId, nowIso } from '../services/db';
 import { logEventForTenant } from '../services/eventos';
+import { timingSafeEqual } from '../lib/crypto';
 import type { Env } from '../types/env';
 import type { Scope } from './scopes';
 
@@ -27,7 +28,20 @@ export function audienciaRecurso(env: Env): string {
   return `${env.APP_URL ?? 'https://arkangel.arksystems.site'}/api/v1/mcp`;
 }
 
-/** Scopes que un cliente OAuth puede pedir (sin administración de llaves ni usuarios). */
+/**
+ * Error de token OAuth 2.1 conforme a RFC 6749 §5.2.
+ *
+ * Formato: {"error": "<código>", "error_description": "<texto>"}
+ * (no el objeto envuelto {error: {code, message}} del resto de la API).
+ */
+export function oauthError(code: string, description: string, status = 400): Response {
+  return new Response(JSON.stringify({ error: code, error_description: description }), {
+    status,
+    headers: { 'content-type': 'application/json' },
+  });
+}
+
+/** Scopes que puede otorgar un cliente OAuth (sin administración de llaves ni usuarios). */
 export function scopesOAuthPermitidos(): Scope[] {
   return [
     'cases:read',
@@ -188,13 +202,18 @@ export async function createAuthorizationCode(
 }
 
 /**
- * Valida el código y el verificador PKCE. Marca el código como usado y
- * devuelve los datos concedidos (o null si es inválido/ya usado/caducó).
+ * Valida el código y el verificador PKCE (S256, RFC 7636 §4.6).
+ *
+ * S256 real: code_challenge = base64url(SHA256(code_verifier)) sin padding.
+ * Comparación en tiempo constante. Nunca se acepta verifier == challenge
+ * (ese modo "plain" equivale a no tener PKCE: quien ve la URL de autorización
+ * puede canjear un código robado).
  */
 export async function validarAuthorizationCode(
   env: Env,
   code: string,
-  codeVerifier: string
+  codeVerifier: string,
+  codeChallengeMethod: string = 'S256'
 ): Promise<{
   clientId: string;
   tenantId: string;
@@ -203,6 +222,8 @@ export async function validarAuthorizationCode(
   scopes: Scope[];
   audience: string;
 } | null> {
+  if (codeChallengeMethod !== 'S256') return null;
+
   const row = await env.DB.prepare(
     'SELECT * FROM oauth_authorization_codes WHERE code = ? AND used_at IS NULL LIMIT 1'
   )
@@ -214,13 +235,12 @@ export async function validarAuthorizationCode(
   const exp = new Date(row.expires_at).getTime();
   if (!Number.isFinite(exp) || exp <= ahora) return null;
 
-  const verifierHash = await sha256(codeVerifier);
-  const challengeHash = await sha256(row.code_challenge);
-  if (verifierHash !== challengeHash) {
-    // code_challenge podría venir ya hasheado si el cliente envió challenge
-    // directamente; comparar también en bruto como fallback defensivo.
-    if (codeVerifier !== row.code_challenge) return null;
-  }
+  if (row.code_challenge_method !== 'S256') return null;
+
+  // code_challenge = base64url(SHA256(code_verifier)), sin padding.
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(codeVerifier));
+  const challenge = bytesToBase64UrlNoPad(new Uint8Array(digest));
+  if (!timingSafeEqual(challenge, row.code_challenge)) return null;
 
   await env.DB.prepare(
     'UPDATE oauth_authorization_codes SET used_at = ? WHERE code = ?'
@@ -234,6 +254,13 @@ export async function validarAuthorizationCode(
     scopes: JSON.parse(row.scopes ?? '[]') as Scope[],
     audience: row.audience,
   };
+}
+
+/** base64url sin padding. */
+function bytesToBase64UrlNoPad(bytes: Uint8Array): string {
+  let binary = '';
+  for (let i = 0; i < bytes.length; i++) binary += String.fromCharCode(bytes[i]!);
+  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 }
 
 /** Emite access token (corto) y refresh token (revocable). */
@@ -368,4 +395,77 @@ export async function validarClientSecret(
 /** Código aleatorio para state/nonce. */
 export function stateToken(): string {
   return randomToken();
+}
+
+/**
+ * Registro dinámico de clientes OAuth 2.1 (RFC 7591).
+ * Devuelve client_id y client_secret (una sola vez).
+ */
+export async function registerOAuthClient(
+  env: Env,
+  input: {
+    tenantId: string;
+    nombre: string;
+    redirect_uris: string[];
+    scope?: string;
+    client_name?: string;
+    token_endpoint_auth_method?: string;
+  }
+): Promise<{
+  client_id: string;
+  client_secret: string;
+  redirect_uris: string[];
+  scope: string;
+  client_name: string;
+  token_endpoint_auth_method: string;
+}> {
+  const clientId = `cc_${newId('cc').slice(4)}`;
+  const clientSecret = `cs_${randomToken().slice(0, 40)}`;
+  const scopes = input.scope
+    ? input.scope.split(' ').filter((s) => s.length > 0)
+    : scopesOAuthPermitidos();
+  const redirectUris = input.redirect_uris;
+
+  await env.DB.prepare(
+    `INSERT INTO oauth_clients (id, tenant_id, nombre, client_secret, redirect_uris, scopes, creada_por)
+     VALUES (?, ?, ?, ?, ?, ?, ?)`
+  )
+    .bind(
+      clientId,
+      input.tenantId,
+      input.client_name ?? input.nombre,
+      await sha256(clientSecret),
+      JSON.stringify(redirectUris),
+      JSON.stringify(scopes),
+      'oauth-registro-dinamico'
+    )
+    .run();
+
+  await logEventForTenant(env, input.tenantId, 'oauth_cliente_registrado', {
+    payload: { clientId, nombre: input.client_name ?? input.nombre, redirectUris, scopes },
+  });
+
+  return {
+    client_id: clientId,
+    client_secret: clientSecret,
+    redirect_uris: redirectUris,
+    scope: scopes.join(' '),
+    client_name: input.client_name ?? input.nombre,
+    token_endpoint_auth_method: input.token_endpoint_auth_method ?? 'client_secret_post',
+  };
+}
+
+/**
+ * Intersección de scopes: lo que el rol del usuario permite en ese tenant
+ * ∩ lo que el cliente OAuth solicitó. Un 'viewer' no puede otorgar
+ * messages:send aunque el cliente lo pida.
+ */
+export function interseccionScopes(
+  rolScopes: Scope[],
+  solicitados: Scope[],
+  clientePermitidos: Scope[]
+): Scope[] {
+  const rolSet = new Set(rolScopes);
+  const clienteSet = new Set(clientePermitidos);
+  return solicitados.filter((s) => rolSet.has(s) && clienteSet.has(s));
 }

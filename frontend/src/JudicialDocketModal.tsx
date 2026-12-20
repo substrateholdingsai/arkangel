@@ -293,8 +293,8 @@ export const JudicialDocketModal: React.FC<JudicialDocketModalProps> = ({ caseId
                     </div>
                     <div className="text-xs font-bold text-emerald-400">
                       {docket.pruebasNom151.some((p) => p.proveedor.includes('ATEB'))
-                        ? 'ATEB PSC Oficial (Secretaría de Economía)'
-                        : 'Motor Arkangel (Listo para Timbrado ATEB)'}
+                        ? 'Proveedor PSC (constancia NOM-151)'
+                        : 'Motor Arkangel (evidencia preparada para PSC)'}
                     </div>
                   </div>
                 </div>
