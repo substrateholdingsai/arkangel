@@ -338,8 +338,8 @@ export async function askCopilot(
   const finalReply =
     aiReply ||
     buildFallbackReply(input.message, {
-      razonSocial: legal.nombreLegal || 'Arkangel Cobranza Legal S.A.P.I. de C.V.',
-      condusef: legal.condusef || 'REDECO-2026-0042',
+      razonSocial: legal.nombreLegal,
+      condusef: legal.condusef,
       windowOpen,
       horaLocal,
       readyCount,

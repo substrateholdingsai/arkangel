@@ -120,7 +120,10 @@ nom151.get('/cases/:caseId/docket', async (c) => {
     }
 
     return c.json({ success: true, docket });
-  } catch (error: any) {
+   } catch (error: any) {
+    if (error?.message === 'identidad_legal_faltante') {
+      return c.json({ error: 'identidad_legal_faltante', message: 'identidad_legal_faltante' }, 422);
+    }
     logger.error('Error generando expediente judicial', { caseId, error: error?.message });
     return c.json({ error: 'docket_generation_failed', message: error?.message }, 500);
   }
@@ -149,7 +152,10 @@ nom151.get('/cases/:caseId/docket/printable', async (c) => {
 
     const html = renderJudicialDocketHtml(docket);
     return c.html(html);
-  } catch (error: any) {
+   } catch (error: any) {
+    if (error?.message === 'identidad_legal_faltante') {
+      return c.text('identidad_legal_faltante', 422);
+    }
     logger.error('Error generando vista imprimible de expediente judicial', {
       caseId,
       error: error?.message,

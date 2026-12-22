@@ -62,11 +62,6 @@ export interface JudicialDocketData {
     fundamentoRetencion: string;
     hashExpedienteSha256: string;
   };
-  sustentoFiscalSat: {
-    materialidadComprobada: boolean;
-    articulosAplicables: string[];
-    resumenMaterialidad: string;
-  };
 }
 
 /**
@@ -95,6 +90,12 @@ export async function generateCaseJudicialDocket(
     .first<any>();
 
   if (!caseRow) return null;
+
+  const razonSocial = ctx.tenant?.razon_social;
+  const condusefRegistro = ctx.tenant?.condusef_registro;
+  if (!razonSocial || !condusefRegistro) {
+    throw new Error('identidad_legal_faltante');
+  }
 
   const nowUtc = new Date().toISOString();
   const nowLocal = formatLocalTimestamp(nowUtc);
@@ -138,12 +139,12 @@ export async function generateCaseJudicialDocket(
   // 3. Recopilación de gestiones de telefonía Telnyx y mensajes
   const messagesResult = await ctx.env.DB.prepare(
     `SELECT channel, direction, provider_id, body, status, created_at
-     FROM messages
-     WHERE case_id = ?
+      FROM messages
+      WHERE case_id = ? AND tenant_id = ?
      ORDER BY created_at DESC
      LIMIT 20`
-  )
-    .bind(caseId)
+   )
+    .bind(caseId, ctx.tenantId)
     .all<any>();
 
   const gestionesOperativas = (messagesResult.results || []).map((m) => ({
@@ -178,9 +179,6 @@ export async function generateCaseJudicialDocket(
     },
   });
 
-  const razonSocial = ctx.tenant?.razon_social || 'Entidad Acreedora Autorizada';
-  const condusefRegistro = ctx.tenant?.condusef_registro || 'REDECO-REGULADO';
-
   return {
     folioExpediente,
     fechaEmisionUtc: nowUtc,
@@ -214,17 +212,6 @@ export async function generateCaseJudicialDocket(
       totalEventosAuditados: wormCheck.totalEntries,
       fundamentoRetencion: 'Artículo 49 del Código de Comercio (Custodia WORM inmutable 10 años)',
       hashExpedienteSha256,
-    },
-    sustentoFiscalSat: {
-      materialidadComprobada: true,
-      articulosAplicables: [
-        'Artículo 29-A CFF (Materialidad, sustento documental y operativo de operaciones reales)',
-        'Artículo 69-B CFF (Desvirtuación de operaciones simuladas e inexistentes mediante traza electrónica)',
-        'Artículo 27 Fracción XV LISR (Deducibilidad de cuentas incobrables por imposibilidad práctica de cobro demostrada)',
-        'Artículo 1298-A Código de Comercio (Valor de prueba plena de mensajes de datos con constancia NOM-151)',
-      ],
-      resumenMaterialidad:
-        'El presente expediente acredita de manera fehaciente la materialidad de la relación contractual, los requerimientos extrajudiciales cursados y la fecha cierta mediante constancias criptográficas NOM-151-SCFI-2016 y sellos de tiempo oficiales.',
     },
   };
 }
@@ -409,19 +396,6 @@ export function renderJudicialDocketHtml(docket: JudicialDocketData): string {
     </tbody>
   </table>
 
-  <div class="section-title" style="margin-top: 24px;">VI. SUSTENTO DE MATERIALIDAD FISCAL (SAT CFF ARTS. 29-A Y 69-B · LISR ART. 27 XV)</div>
-  <div class="info-card" style="background: #f0fdf4; border: 1px solid #bbf7d0;">
-    <p style="margin: 0 0 8px 0; font-size: 11px; color: #166534; font-weight: 600;">
-      ✓ MATERIALIDAD PLENA CERTIFICADA:
-    </p>
-    <p style="margin: 0 0 8px 0; font-size: 11px; color: #334155;">
-      ${docket.sustentoFiscalSat.resumenMaterialidad}
-    </p>
-    <ul style="margin: 0; padding-left: 18px; font-size: 10px; color: #475569;">
-      ${docket.sustentoFiscalSat.articulosAplicables.map((art) => `<li>${art}</li>`).join('')}
-    </ul>
-  </div>
-
   <div class="section-title" style="margin-top: 24px;">VII. CONSTANCIA DE CUSTODIA WORM Y NO-ALTERABILIDAD (ART. 49 CÓDIGO DE COMERCIO)</div>
   <div style="font-size: 11px; margin-bottom: 8px;">
     Estado de Cadena Criptográfica: <strong style="color: ${docket.custodiaWorm.cadenaValida ? '#16a34a' : '#dc2626'}">
@@ -440,13 +414,6 @@ export function renderJudicialDocketHtml(docket: JudicialDocketData): string {
         ${docket.actor.razonSocial}
       </div>
       <div style="font-size: 10px; color: #64748b;">Representante Legal / Apoderado Mercantil</div>
-    </div>
-    <div style="width: 45%; text-align: center;">
-      <div style="height: 40px;"></div>
-      <div style="border-top: 1px solid #475569; padding-top: 6px; font-weight: bold; font-size: 11px;">
-        PERITAJE EN INFORMÁTICA Y TELECOMUNICACIONES
-      </div>
-      <div style="font-size: 10px; color: #64748b;">Cotejo Criptográfico Automatizado NOM-151-SCFI-2016</div>
     </div>
   </div>
 </body>

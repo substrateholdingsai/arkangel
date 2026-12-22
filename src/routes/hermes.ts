@@ -29,39 +29,7 @@ export const hermes = new Hono<{ Bindings: Env; Variables: AuthVars }>();
  * Detona auditoría forense de facturas SAT, estados de cuenta y simulación de operaciones (Art. 69-B CFF).
  */
 hermes.post('/forensics/:caseId', async (c) => {
-  const guardia = await exigePrincipalConScope(c, 'cases:resolve');
-  if (!guardia.ok) return guardia.response;
-
-  const resultado = await tenantContextDeRequest(c, guardia.principal, guardia.origen);
-  if (!resultado.ok) return resultado.response;
-  const ctx = resultado.ctx;
-
-  const caseId = c.req.param('caseId');
-  if (!caseId) {
-    return c.json({ ok: false, error: 'Identificador de caso requerido' }, 400);
-  }
-
-  let body: { documentsR2Urls?: string[]; customPrompt?: string } = {};
-  try {
-    body = await c.req.json();
-  } catch {
-    body = {};
-  }
-
-  try {
-    const job = await dispatchHermesForensicJob(ctx, {
-      caseId,
-      taskType: 'sat_materiality',
-      documentsR2Urls: body.documentsR2Urls,
-      customPrompt: body.customPrompt,
-    });
-
-    return c.json({ ok: true, job });
-  } catch (err: unknown) {
-    const errorMsg = err instanceof Error ? err.message : String(err);
-    logger.error('Error al despachar peritaje SAT en Hermes:', { error: errorMsg, caseId });
-    return c.json({ ok: false, error: errorMsg }, 500);
-  }
+  return c.json({ ok: false, code: 'hermes_desactivado', error: 'Hermes desactivado' }, 410);
 });
 
 /**
@@ -69,39 +37,7 @@ hermes.post('/forensics/:caseId', async (c) => {
  * Inicia investigación patrimonial autónoma de bienes, inmuebles y sociedades del deudor.
  */
 hermes.post('/skip-trace/:clientId', async (c) => {
-  const guardia = await exigePrincipalConScope(c, 'clients:read');
-  if (!guardia.ok) return guardia.response;
-
-  const resultado = await tenantContextDeRequest(c, guardia.principal, guardia.origen);
-  if (!resultado.ok) return resultado.response;
-  const ctx = resultado.ctx;
-
-  const clientId = c.req.param('clientId');
-  if (!clientId) {
-    return c.json({ ok: false, error: 'Identificador de cliente requerido' }, 400);
-  }
-
-  let body: { caseId?: string; customPrompt?: string } = {};
-  try {
-    body = await c.req.json();
-  } catch {
-    body = {};
-  }
-
-  try {
-    const job = await dispatchHermesForensicJob(ctx, {
-      clientId,
-      caseId: body.caseId,
-      taskType: 'skip_trace',
-      customPrompt: body.customPrompt,
-    });
-
-    return c.json({ ok: true, job });
-  } catch (err: unknown) {
-    const errorMsg = err instanceof Error ? err.message : String(err);
-    logger.error('Error al despachar skip-tracing en Hermes:', { error: errorMsg, clientId });
-    return c.json({ ok: false, error: errorMsg }, 500);
-  }
+  return c.json({ ok: false, code: 'hermes_desactivado', error: 'Hermes desactivado' }, 410);
 });
 
 /**
@@ -109,38 +45,7 @@ hermes.post('/skip-trace/:clientId', async (c) => {
  * Solicita la redacción pericial automatizada del capítulo de pruebas para el Cuaderno Judicial.
  */
 hermes.post('/docket-synthesis/:caseId', async (c) => {
-  const guardia = await exigePrincipalConScope(c, 'cases:write');
-  if (!guardia.ok) return guardia.response;
-
-  const resultado = await tenantContextDeRequest(c, guardia.principal, guardia.origen);
-  if (!resultado.ok) return resultado.response;
-  const ctx = resultado.ctx;
-
-  const caseId = c.req.param('caseId');
-  if (!caseId) {
-    return c.json({ ok: false, error: 'Identificador de caso requerido' }, 400);
-  }
-
-  let body: { customPrompt?: string } = {};
-  try {
-    body = await c.req.json();
-  } catch {
-    body = {};
-  }
-
-  try {
-    const job = await dispatchHermesForensicJob(ctx, {
-      caseId,
-      taskType: 'judicial_synthesis',
-      customPrompt: body.customPrompt,
-    });
-
-    return c.json({ ok: true, job });
-  } catch (err: unknown) {
-    const errorMsg = err instanceof Error ? err.message : String(err);
-    logger.error('Error al generar síntesis judicial en Hermes:', { error: errorMsg, caseId });
-    return c.json({ ok: false, error: errorMsg }, 500);
-  }
+  return c.json({ ok: false, code: 'hermes_desactivado', error: 'Hermes desactivado' }, 410);
 });
 
 /**

@@ -91,6 +91,8 @@ export interface ForensicJobRecord {
   r2SnapshotPath: string | null;
   createdAt: string;
   updatedAt: string;
+  invalidado: true;
+  aviso: 'Resultado simulado, sin valor probatorio';
 }
 
 /**
@@ -255,6 +257,8 @@ export async function dispatchHermesForensicJob(
     r2SnapshotPath,
     createdAt: now,
     updatedAt: completedAt,
+    invalidado: true,
+    aviso: 'Resultado simulado, sin valor probatorio',
   };
 }
 
@@ -546,6 +550,8 @@ export async function getHermesForensicJob(
     r2SnapshotPath: row.r2_snapshot_path,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
+    invalidado: true,
+    aviso: 'Resultado simulado, sin valor probatorio',
   };
 }
 
@@ -590,6 +596,8 @@ export async function listHermesJobsForCase(
     r2SnapshotPath: row.r2_snapshot_path,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
+    invalidado: true,
+    aviso: 'Resultado simulado, sin valor probatorio',
   }));
 }
 
@@ -634,5 +642,7 @@ export async function listHermesJobsForClient(
     r2SnapshotPath: row.r2_snapshot_path,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
+    invalidado: true,
+    aviso: 'Resultado simulado, sin valor probatorio',
   }));
 }
