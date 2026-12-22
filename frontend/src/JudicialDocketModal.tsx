@@ -1,5 +1,5 @@
-import React, { useState, useEffect, useCallback } from 'react';
-import { api, JudicialDocketData, HermesJob } from './api';
+import React, { useState, useEffect } from 'react';
+import { api, JudicialDocketData } from './api';
 import {
   Scale,
   FileText,
@@ -14,8 +14,6 @@ import {
   Clock,
   X,
   Lock,
-  Cpu,
-  Sparkles,
 } from 'lucide-react';
 
 interface JudicialDocketModalProps {
@@ -24,26 +22,11 @@ interface JudicialDocketModalProps {
 }
 
 export const JudicialDocketModal: React.FC<JudicialDocketModalProps> = ({ caseId, onClose }) => {
-  const [docket, setDocket] = useState<JudicialDocketData | null>(null);
+  const [docket, setDocket] = useState<JudicialDocketData>(null as any);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [copiedHash, setCopiedHash] = useState(false);
 
-  // Estados de Hermes Forensics (Plano 2 · MicroVMs en Sandboxes)
-  const [hermesJobs, setHermesJobs] = useState<HermesJob[]>([]);
-  const [hermesLoading, setHermesLoading] = useState(false);
-  const [hermesActionMsg, setHermesActionMsg] = useState<string | null>(null);
-
-  const loadHermesJobs = useCallback(() => {
-    api
-      .listHermesJobsForCase(caseId)
-      .then((res) => {
-        if (res.ok && res.jobs) {
-          setHermesJobs(res.jobs);
-        }
-      })
-      .catch(() => {});
-  }, [caseId]);
 
   useEffect(() => {
     let isMounted = true;
@@ -70,12 +53,11 @@ export const JudicialDocketModal: React.FC<JudicialDocketModalProps> = ({ caseId
         if (isMounted) setLoading(false);
       });
 
-    loadHermesJobs();
 
     return () => {
       isMounted = false;
     };
-  }, [caseId, loadHermesJobs]);
+  }, [caseId]);
 
   const handleCopyHash = (hash?: string) => {
     const textToCopy = hash || docket?.custodiaWorm.hashExpedienteSha256;
@@ -90,34 +72,6 @@ export const JudicialDocketModal: React.FC<JudicialDocketModalProps> = ({ caseId
     window.open(url, '_blank');
   };
 
-  const handleTriggerHermes = async (
-    taskType: 'sat_materiality' | 'skip_trace' | 'judicial_synthesis'
-  ) => {
-    setHermesLoading(true);
-    setHermesActionMsg(null);
-    try {
-      let res;
-      if (taskType === 'skip_trace' && docket?.demandado.clientId) {
-        res = await api.requestHermesSkipTrace(docket.demandado.clientId, caseId);
-      } else if (taskType === 'sat_materiality') {
-        res = await api.requestHermesForensics(caseId);
-      } else {
-        res = await api.requestHermesDocketSynthesis(caseId);
-      }
-
-      if (res.ok) {
-        setHermesActionMsg(`✓ Peritaje ${taskType} completado con custodia WORM.`);
-        loadHermesJobs();
-      }
-    } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : String(err);
-      setHermesActionMsg(`Error ejecutando peritaje: ${msg}`);
-    } finally {
-      setHermesLoading(false);
-    }
-  };
-
-  const latestHermesJob = hermesJobs[0];
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/70 backdrop-blur-sm p-4 overflow-y-auto">
@@ -131,7 +85,7 @@ export const JudicialDocketModal: React.FC<JudicialDocketModalProps> = ({ caseId
             <div>
               <div className="flex items-center gap-2">
                 <h3 className="text-lg font-bold text-slate-100">
-                  Cuaderno de Pruebas Judiciales & Materialidad SAT
+                  Cuaderno de Pruebas Judiciales
                 </h3>
                 {docket && (
                   <span className="text-xs font-mono px-2 py-0.5 rounded bg-blue-950/60 text-blue-400 border border-blue-800/40">
@@ -140,25 +94,12 @@ export const JudicialDocketModal: React.FC<JudicialDocketModalProps> = ({ caseId
                 )}
               </div>
               <p className="text-xs text-slate-400">
-                Prueba Plena Mercantil (CCom Art. 1298-A) · Custodia WORM 10 años (Art. 49) · CFF
-                Arts. 29-A y 69-B
+                Prueba Plena Mercantil (CCom Art. 1298-A) · Custodia WORM 10 años (Art. 49)
               </p>
             </div>
           </div>
 
           <div className="flex items-center gap-2">
-            {/* Botón Destacado: Solicitar Peritaje Hermes SAT / Skip-Tracing */}
-            <button
-              onClick={() => handleTriggerHermes('sat_materiality')}
-              disabled={hermesLoading}
-              className="flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white shadow-md transition-colors"
-              title="Ejecutar análisis forense autónomo en Cloudflare Sandbox (Firecracker microVM)"
-            >
-              <Cpu className="w-3.5 h-3.5 text-indigo-200" />
-              {hermesLoading
-                ? 'Hermes Ejecutando...'
-                : 'Solicitar Peritaje Hermes SAT / Skip-Tracing'}
-            </button>
 
             {docket && (
               <button
@@ -178,20 +119,6 @@ export const JudicialDocketModal: React.FC<JudicialDocketModalProps> = ({ caseId
             </button>
           </div>
         </div>
-
-        {/* Mensaje de acción de Hermes */}
-        {hermesActionMsg && (
-          <div className="px-6 py-2 bg-indigo-950/50 border-b border-indigo-800/40 text-xs text-indigo-300 flex items-center justify-between">
-            <span>{hermesActionMsg}</span>
-            <button
-              onClick={() => setHermesActionMsg(null)}
-              className="text-indigo-400 hover:text-indigo-200"
-            >
-              ×
-            </button>
-          </div>
-        )}
-
         {/* Cuerpo del Modal */}
         <div className="p-6 overflow-y-auto space-y-6 flex-1 text-slate-300">
           {loading && (
@@ -212,74 +139,6 @@ export const JudicialDocketModal: React.FC<JudicialDocketModalProps> = ({ caseId
               </div>
             </div>
           )}
-
-          {docket && (
-            <>
-              {/* Sección Hermes-flare: Alta Inteligencia Forense en MicroVM Firecracker */}
-              <div className="p-4 rounded-xl bg-gradient-to-r from-indigo-950/40 to-purple-950/30 border border-indigo-800/50 space-y-3">
-                <div className="flex items-center justify-between border-b border-indigo-800/40 pb-2">
-                  <div className="flex items-center gap-2">
-                    <Sparkles className="w-4 h-4 text-indigo-400" />
-                    <span className="text-xs font-bold text-indigo-200 uppercase tracking-wider">
-                      Plano 2: Agente Autónomo Hermes (Cloudflare Sandboxes · microVM Firecracker)
-                    </span>
-                  </div>
-                  <div className="flex items-center gap-2">
-                    <button
-                      onClick={() => handleTriggerHermes('skip_trace')}
-                      disabled={hermesLoading}
-                      className="px-2.5 py-1 text-[11px] font-semibold rounded bg-indigo-900/60 hover:bg-indigo-800 border border-indigo-700/50 text-indigo-200"
-                    >
-                      Skip-Trace RPPC
-                    </button>
-                    <button
-                      onClick={() => handleTriggerHermes('sat_materiality')}
-                      disabled={hermesLoading}
-                      className="px-2.5 py-1 text-[11px] font-semibold rounded bg-purple-900/60 hover:bg-purple-800 border border-purple-700/50 text-purple-200"
-                    >
-                      Auditoría SAT 69-B
-                    </button>
-                    <button
-                      onClick={() => handleTriggerHermes('judicial_synthesis')}
-                      disabled={hermesLoading}
-                      className="px-2.5 py-1 text-[11px] font-semibold rounded bg-blue-900/60 hover:bg-blue-800 border border-blue-700/50 text-blue-200"
-                    >
-                      Síntesis Art. 1298-A
-                    </button>
-                  </div>
-                </div>
-
-                {latestHermesJob ? (
-                  <div className="space-y-2 text-xs">
-                    <div className="flex items-center justify-between text-slate-300">
-                      <span className="font-semibold text-indigo-300">
-                        Último Dictamen Forense [{latestHermesJob.taskType.toUpperCase()}]:
-                      </span>
-                      <span className="text-[11px] text-slate-400">
-                        {new Date(latestHermesJob.createdAt).toLocaleString('es-MX')}
-                      </span>
-                    </div>
-                    <p className="text-slate-200 bg-slate-950/60 p-2.5 rounded-lg border border-indigo-950">
-                      {latestHermesJob.resultSummary}
-                    </p>
-                    {latestHermesJob.wormEntryHash && (
-                      <div className="flex items-center gap-2 text-[11px] font-mono text-slate-400">
-                        <Lock className="w-3 h-3 text-indigo-400" />
-                        <span>Hash WORM:</span>
-                        <span className="text-indigo-300 truncate max-w-sm">
-                          {latestHermesJob.wormEntryHash}
-                        </span>
-                      </div>
-                    )}
-                  </div>
-                ) : (
-                  <p className="text-xs text-indigo-200/70">
-                    Aún no se ha ejecutado un peritaje forense autónomo sobre este expediente. Haz
-                    clic en "Solicitar Peritaje Hermes SAT / Skip-Tracing" para desplegar la microVM
-                    en Cloudflare Sandboxes.
-                  </p>
-                )}
-              </div>
 
               {/* Barra de Estado Criptográfico y Nivel de Cumplimiento */}
               <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
@@ -322,7 +181,6 @@ export const JudicialDocketModal: React.FC<JudicialDocketModalProps> = ({ caseId
                   </div>
                   <div>
                     <div className="text-[11px] uppercase tracking-wider text-slate-400 font-semibold">
-                      Materialidad SAT CFF 29-A
                     </div>
                     <div className="text-xs font-bold text-amber-400">
                       Fecha Cierta & Traza Operativa
@@ -494,14 +352,12 @@ export const JudicialDocketModal: React.FC<JudicialDocketModalProps> = ({ caseId
                   inmutable protegida contra cualquier repudio o alteración procesal.
                 </p>
               </div>
-            </>
-          )}
         </div>
 
         {/* Footer */}
         <div className="px-6 py-3 border-t border-slate-800 bg-slate-900/90 flex items-center justify-between">
           <span className="text-xs text-slate-500">
-            Arkangel LegalTech Engine · Hermes-flare · MicroVMs en Cloudflare Sandboxes
+            Arkangel LegalTech Engine
           </span>
           <button
             onClick={onClose}

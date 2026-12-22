@@ -15,7 +15,6 @@ import { autenticacion } from './autenticacion';
 import { comunicacion } from './comunicacion';
 import { contabilidad } from './contabilidad';
 import { health } from './health';
-import { hermes } from './hermes';
 import { ingest } from './ingest';
 import { mcp } from './mcp';
 import { nom151 } from './nom151';
@@ -44,7 +43,6 @@ export const MONTAJES: readonly Montaje[] = [
   { prefijo: '/api/v1/keys', router: apiKeys },
   { prefijo: '/api/v1/portal', router: portal },
   { prefijo: '/api/v1/nom151', router: nom151 },
-  { prefijo: '/api/v1/hermes', router: hermes },
   { prefijo: '/api/v1', router: comunicacion },
   { prefijo: '/api/v1/mcp', router: mcp },
   { prefijo: '/webhooks', router: webhooks },

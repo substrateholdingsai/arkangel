@@ -23,12 +23,11 @@ export type WormRecordType =
   | 'debtor_agreement'
   | 'judicial_docket_export'
   | 'payment_receipt'
-  | 'hermes_forensic_opinion';
 
 export type WormAction = 'created' | 'verified' | 'exported' | 'tamper_check';
 
 export type WormActor =
-  'operator' | 'system' | 'telnyx_webhook' | 'public_verifier' | 'hermes_agent';
+  'operator' | 'system' | 'telnyx_webhook' | 'public_verifier';
 
 export interface WormAuditInput {
   tenantId: string;

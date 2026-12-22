@@ -1237,7 +1237,7 @@ export function OperatorDrawer({
                       type="button"
                       onClick={() => setShowJudicialDocket(true)}
                       className="rounded-lg bg-sky-50 border border-sky-300 text-sky-800 hover:bg-sky-100 px-2.5 py-1 text-[11px] font-semibold flex items-center gap-1 transition-colors"
-                      title="Generar Cuaderno Judicial y Carpeta de Materialidad Fiscal SAT"
+                      title="Generar Cuaderno Judicial"
                     >
                       <Scale className="w-3.5 h-3.5 text-sky-700" />
                       Cuaderno Judicial & SAT

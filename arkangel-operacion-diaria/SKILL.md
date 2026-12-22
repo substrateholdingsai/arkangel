@@ -1,6 +1,5 @@
 ---
 name: arkangel-operacion-diaria
-description: Ejecuta la operación diaria de cobranza en Arkangel. Usar cuando el usuario pida revisar la cartera del día, priorizar casos, disparar campañas, gestionar promesas vencidas, o realizar la rutina matutina/vespertina de cobranza. Incluye priorización Sherman + solvencia Hermes, respeto estricto a NOM-184 y motor legal fail-closed.
 ---
 
 # Arkangel — Operación Diaria
@@ -16,7 +15,6 @@ Usa este skill cuando el usuario pida cualquiera de estas acciones:
 - "Corre la rutina matutina / vespertina"
 
 No uses este skill para:
-- Peritajes forenses profundos aislados (usa el skill de Hermes)
 - Emisión masiva de sellos NOM-151
 - Negociación individual compleja A2A
 - Modificación de configuración del tenant o llaves bancarias
@@ -57,7 +55,6 @@ Sigue este orden exacto:
 ### Paso 2 — Matriz de Priorización
 Ordena los casos bajo la siguiente jerarquía estricta:
 1. **Promesas rotas / vencidas**: Máxima urgencia de recuperación.
-2. **Solvencia Clase A**: Casos con dictamen favorable reciente de Hermes.
 3. **Score Sherman v2 más alto**: Casos con mayor propensión de pago y menor mora relativa.
 4. **Casos sin contacto hoy**: Deudores que no han sido tocados en las últimas 24 horas.
 5. **Resto de cartera**: Casos en seguimiento regular.
@@ -79,7 +76,6 @@ Propuesta de Ejecución:
 1. Llamar vía Voice AI Telnyx a los [X] casos de mayor prioridad (Promesas rotas / Clase A).
 2. Disparar lote de mensajería preventiva a los [Y] casos en cola dentro de horario legal.
 3. Escalar [Z] casos a operadores humanos por objeción legal o monto alto.
-4. Solicitar peritaje Hermes en [N] casos de alto valor sin patrimonio localizado.
 
 ¿Apruebas la ejecución de este plan o deseas ajustar los parámetros?
 ```

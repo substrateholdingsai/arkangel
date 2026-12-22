@@ -143,8 +143,6 @@
   {
     "type": "function",
     "function": {
-      "name": "request_hermes_forensics",
-      "description": "Detona un análisis forense de solvencia patrimonial con el motor Hermes para casos de alto valor.",
       "parameters": {
         "type": "object",
         "properties": {

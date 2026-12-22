@@ -1,6 +1,5 @@
 # ARKANGEL — Mapa del proyecto y bitácora de sprints
 
-> **Estado**: `main` · **34 suites / 422 tests verdes** (incluye Motor de Comunicación Multi-Marca, aislamiento estricto de dominios, suite REPEP PROFECO SHA-256 edge, TrunkGovernorDO con 30 DPS y arbitraje de cobranza, arnés E2E de 10 contactos, suite forense Hermes-flare y arnés de regresión de voz) · lint + typecheck + build limpios · desplegado en `https://arkangel.arksystems.site`.  
 > Última actualización: **2026-10-29** (Sprints 16–18 completados al 100%: Motor de Comunicación, Contrato CAMPAIGN_DISPATCH_V1, FrequencyCapDO, CampaignRunnerDO, REPEP PROFECO 35 días, TrunkGovernorDO 30 DPS/concurrencia, bolsa de consumo `usage_events`, opt-out automático y jerarquía cámara → socio en migraciones 0017, 0018 y 0019).
 
 ---
@@ -18,13 +17,8 @@ Arkangel es una plataforma de cobranza agéntica, omnicanal y de certeza procesa
   * Motor de Constancias Digitales NOM-151-SCFI-2016 con hash determinista SHA-256 de mensajes de datos.
   * **Conector Dual-Engine ATEB PSC**: Modo A (Cumplimiento Pleno Oficial con estampillas RFC 3161 TSA y constancias ASN.1 DER del PSC acreditado por la Secretaría de Economía) y Modo B (Evidencia Interna Preparada para Migración con failover resiliente).
   * **Custodia WORM interna (bitácora encadenada `worm_audit_log`, retención 10 años Art. 49 CCom)** como evidencia preparada para migración; la constancia NOM-151 plena se obtiene al conmutar a Modo A con ATEB PSC (ver §8, Frontera Activa #1).
-  * **Cuaderno Procesal Judicial & Carpeta SAT**: Expediente foliado descargable e imprimible para Juicios Ejecutivos y Orales Mercantiles (Art. 1298-A CCom) con liquidación de saldo e intereses moratorios calculados al 6% anual (Art. 362 CCom) y materialidad fiscal probatoria ante el SAT (Arts. 29-A y 69-B CFF, y deducción de incobrables Art. 27 Fracc. XV LISR). El expediente distingue expresamente mediante distintivos visuales los folios timbrados en Modo A (Oficial ATEB PSC) de los generados en Modo B (Evidencia Interna Presuntiva).
-* **Plano 2: Alta Inteligencia Forense con Agente Hermes en Cloudflare Sandboxes (`hermes-flare`)**:
-  * **Separación de Planos de Cómputo**: Desacoplamiento arquitectónico entre Plano 1 (Edge V8 Isolates, transaccional, latencia < 50 ms) y Plano 2 (Firecracker microVMs aisladas vía `@cloudflare/sandbox`, Python 3.11, Nous Research Hermes Agent, trabajos de 30s a 15 min).
   * **Skip-Tracing Patrimonial**: Cruce autónomo de RPPC, boletines judiciales y SAT para dictamen clasificado de solvencia (`Clase A: Solvente con bienes inscritos`, `Clase B: Flujo bancario`, `Clase C: Insolvente`).
-  * **Peritaje de Materialidad SAT**: Escrutinio masivo de CFDIs contra listas negras EFOS (Art. 69-B CFF) y validación matemática de deducibilidad para ISR conforme al Art. 27 Fracción XV de la LISR.
   * **Síntesis del Cuaderno Judicial Mercantil**: Redacción pericial estructurada de hechos y agravios (Art. 1298-A CCom) y liquidación automatizada de intereses moratorios al 6% anual legal (Art. 362 CCom).
-  * **Persistencia Episódica & Bitácora WORM**: Snapshots de `/home/hermes` en Cloudflare R2 (`HERMES_MEMORY_BUCKET`) y sellado inmutable en `worm_audit_log` bajo `hermes_forensic_opinion` / `hermes_agent`.
 * **Motor Legal Fail-Closed**: Auditoría estricta de 12 reglas / 48 conductas prohibidas (CONDUSEF / REDECO / NOM-184 / LFPC / Código Penal Federal).
 * **Scoring Sherman v2**: Algoritmo de propensión de pago y priorización de cartera con calibración continua.
 * **Módulo Contable (Alegra MCP)**: Reconciliación contable en dos fases, idempotencia criptográfica y publicación diaria en R2 y Alegra.
@@ -41,7 +35,6 @@ src/
 │   ├── health.ts            Health check (/api/v1/health) y liveness del worker
 │   ├── ingest.ts            Ingesta de carteras CSV multipart o JSON (/api/v1/ingest/csv)
 │   ├── api.ts               Core API: casos, softphone, llamadas, notas, CFDI, conciliación, métricas, copilot, tenants
-│   ├── hermes.ts            Endpoints forenses Hermes (/api/v1/hermes/*): skip-trace, peritaje SAT 69-B y síntesis judicial
 │   ├── nom151.ts            Constancias NOM-151, emisión, verificación judicial pública, bitácora WORM, cuaderno procesal y config ATEB PSC
 │   ├── portal.ts            Portal público de autoservicio del deudor (/api/v1/portal/*, /pay/:id, cartas finiquito)
 │   ├── a2a.ts               Protocolo Agent-to-Agent: auth con secreto financiero, negociación de quitas y servidor MCP JSON-RPC 2.0
@@ -62,7 +55,6 @@ src/
 │   ├── motorMarketing.ts    Función principal evaluarEnvio(ctx) con evaluación secuencial fail-closed
 │   └── contrato.ts          Esquema Zod estricto CAMPAIGN_DISPATCH_V1 para contrato entre Ark Sales CRM y Arkangel
 ├── services/                
-│   ├── hermesForensics.ts   Orquestador de Plano 2: Skip-tracing patrimonial, peritaje SAT (Arts. 29-A/69-B CFF/27-XV LISR) y síntesis judicial
 │   ├── casos.ts             Gestión del ciclo de vida de casos (ready, queued, contacted, promised, paid, escalated, dnd)
 │   ├── clientes.ts          Directorio de titulares deudores, teléfonos E.164, CURP y RFC
 │   ├── deudas.ts            Obligaciones financieras, saldos pendientes y fechas de vencimiento
@@ -100,12 +92,9 @@ src/
 ├── contabilidad/            buildPayload, sendToAlegra, alegraClient (MCP JSON-RPC 2.0 / SSE) y esquemas Zod
 ├── tenancy/                 Tipos, resolución de contexto, repositorio, jerarquía cámara/socio (jerarquia.ts), canales y llaves
 ├── auth/                    Autenticación nativa (PBKDF2-SHA256), sesiones hasheadas en D1, membresías, guards, scopes y email Resend
-├── durable/                 Durable Objects: HermesSandboxDO, RateLimiterDO, CallLockDO, CallSessionDO, FrequencyCapDO, CampaignRunnerDO y TrunkGovernorDO
 ├── lib/                     Criptografía, parseo CSV, utilidades HTTP, idempotencia, logger estructurado W3C, money, phone, score
 └── types/                   Variables de entorno (env.ts), modelos de cobranza (cobranza.ts) y protocolos A2A (a2a.ts)
 
-Dockerfile.sandbox           Definición de contenedor Firecracker para Cloudflare Sandboxes con sandbox-shim y runtime Hermes
-migrations/                  0001 a 0019 (init, legal, alegra, tenants, native auth, tenant config, a2a, nom151, ateb_psc, hermes, canaco, recording governance, hierarchy, comunicacion, campaigns)
 
 frontend/                    Single Page Application React + Vite + Tailwind CSS
 ├── App.tsx                  Dashboard principal: KPIs omnicanal y Voice AI, Dropzone CSV, tabla con buscador/orden/paginación, telemetría
@@ -246,7 +235,6 @@ tests/                       34 suites unitarias y de integración (422 tests ap
 | `nom151_certificates` | 0012, 0013 | Constancias NOM-151 emitidas: folios, hashes deterministas SHA-256, sellos, proveedor PSC y nivel de cumplimiento |
 | `worm_audit_log` | 0013 | **Bitácora WORM inmutable encadenada** (`prev_hash` -> `entry_hash`) para retención de 10 años (Art. 49 CCom; ver §1) |
 | `tenant_psc_settings` | 0013 | Credenciales de Conector ATEB PSC por despacho (Modo A oficial vs Modo B presuntivo) |
-| `hermes_forensic_jobs` | 0014 | Dictámenes periciales y trabajos forenses de Hermes (Skip-Trace, SAT 69-B, Síntesis Judicial) |
 | `comm_consents` | 0018 | Consentimientos expresos de comunicación comercial/institucional (opt-in) por marca, contacto, canal y categoría con fecha y fuente |
 | `comm_suppressions` | 0018 | Lista negra de bajas y supresión de envíos por marca o tenant (opt-out automático y manual) |
 | `comm_templates` | 0018 | Plantillas Meta HSM y avisos aprobados con variables estrictas e interpolación de marca comercial |
@@ -310,16 +298,10 @@ tests/                       34 suites unitarias y de integración (422 tests ap
 ### Sprint 13 — Conector ATEB Servicios PSC, Custodia WORM y Cuaderno Judicial/Fiscal
 * **Conector Dual-Engine ATEB PSC**: Modo A (Cumplimiento Pleno Oficial acreditado por la Secretaría de Economía con RFC 3161 TSA y ASN.1 DER) y Modo B (Evidencia Interna Preparada para Migración con resguardo inmutable y failover automático).
 * **Capa de Custodia WORM (Write Once, Read Many)**: Bitácora inmutable encadenada (`worm_audit_log`) para retención obligatoria de 10 años conforme al Art. 49 CCom (Modo B presuntivo; ver §8 para la ruta a Modo A oficial acreditado ante la Secretaría de Economía).
-* **Cuaderno Procesal Judicial & Carpeta SAT**: Expediente integral para Juicios Ejecutivos Mercantiles y Orales Mercantiles (Art. 1298-A CCom), con cálculo de intereses moratorios al 6% anual (Art. 362 CCom) y materialidad probatoria ante el SAT (Arts. 29-A y 69-B CFF, y 27 Fracc. XV LISR). Distinción explícita por folio en interfaz y reporte impreso: Modo A Oficial ATEB PSC (verde) vs Modo B Presuntivo Arkangel (amarillo).
 * **Sincronización en 1-Clic y KPIs de Voz en Dashboard**: Botón de aprovisionamiento de Asistente de Voz Telnyx en la UI y tarjetas KPI de Minutos de Voz, Llamadas AI y Promesas en Audio en la pantalla principal.
 
-### Sprint 14 — Agente Autónomo Hermes en Cloudflare Sandboxes (`hermes-flare`)
-* **Separación Radical de Planos de Cómputo**: Arquitectura de dos planos: Plano 1 (Edge V8 Isolates, transaccional, Telnyx Voice AI, SPEI checkout, latencia < 50 ms) y Plano 2 (Firecracker microVMs aisladas con `@cloudflare/sandbox`, Python 3.11, Nous Research Hermes Agent, trabajos forenses de 30s a 15 min).
 * **Skip-Tracing Patrimonial y Dictamen de Embargabilidad**: Rastreo autónomo de activos, sociedades y domicilios fiscales en registros públicos (RPPC, boletines judiciales, SAT) con clasificación procesal (`Clase A: Solvente con bienes inscritos`, `Clase B: Flujo bancario`, `Clase C: Insolvente`).
-* **Peritaje Forense SAT (Arts. 29-A, 69-B CFF y 27-XV LISR)**: Parseo y escrutinio masivo de CFDIs contra listas negras EFOS (definitivos y presuntos) y emisión automatizada de la Carpeta de Materialidad Fiscal que valida la deducción por incobrabilidad para ISR.
 * **Redacción Procesal del Cuaderno Judicial Mercantil (Art. 1298-A CCom)**: Redacción estructurada de agravios y capítulos de hechos basada en constancias NOM-151 y audios transcritos, junto con cómputo automatizado de intereses moratorios al 6% anual legal (Art. 362 CCom).
-* **Persistencia Episódica R2 & Bitácora WORM**: Durable Object `HermesSandboxDO` con snapshotting a Cloudflare R2 (`HERMES_MEMORY_BUCKET`), inmutabilidad WORM bajo actor `hermes_agent` y hash SHA-256 en `worm_audit_log`.
-* **Integración UI en 1 Clic**: Botón `[Solicitar Peritaje Hermes SAT / Skip-Tracing]` y acciones rápidas en el modal del Cuaderno Judicial con telemetría de microVM en vivo.
 
 ---
 
@@ -349,7 +331,6 @@ tests/                       34 suites unitarias y de integración (422 tests ap
 
 | Verificación | Herramienta / Comando | Resultado actual |
 | :--- | :--- | :--- |
-| **Suite completa de pruebas** | `npm test` (34 archivos) | **34 suites / 422 tests aprobados (100% verde)**; incluye Motor de Comunicación, aislamiento estricto de dominios, suite REPEP SHA-256 edge, TrunkGovernorDO 30 DPS/concurrencia, arnés E2E de 10 contactos, peritajes forenses Hermes, arnés de voz y contratos procesales |
 | **Latencia Voice AI (Telnyx)** | Telemetría en producción | **< 800 ms objetivo de diseño bajo SLA del proveedor; arnés telemétrico formal de p50/p95 en producción en curso (ver §8)** |
 | **Linter de código** | `npm run lint` (`--max-warnings 0`) | **0 errores, 0 warnings** |
 | **Compilación frontend** | `npm run build:frontend` (Vite) | **1645 módulos transformados, bundle limpio** |
@@ -366,7 +347,6 @@ La carpeta [`docs/instructivos/`](file:///c:/Users/PAV/Desktop/e-commerce/arkang
 1. **[`01-administrador-dueno.md`](file:///c:/Users/PAV/Desktop/e-commerce/arkangel/docs/instructivos/01-administrador-dueno.md)**: Configuración legal de despacho, sincronización de Telnyx Voice AI, gobierno de canales y monitoreo de KPIs ejecutivos.
 2. **[`02-abogado-litigante-compliance.md`](file:///c:/Users/PAV/Desktop/e-commerce/arkangel/docs/instructivos/02-abogado-litigante-compliance.md)**: Cuaderno Procesal Judicial (Art. 1298-A CCom), liquidación de intereses (6% Art. 362 CCom), verificación de bitácora WORM a 10 años (Art. 49 CCom) y constancias NOM-151 con ATEB PSC.
 3. **[`03-operador-gestor-cobranza.md`](file:///c:/Users/PAV/Desktop/e-commerce/arkangel/docs/instructivos/03-operador-gestor-cobranza.md)**: Operación de Softphone PSTN con guion CONDUSEF, Diagnóstico Ejecutivo IA, Semáforo NOM-184, Copilot y generación de enlaces 1-Click SPEI.
-4. **[`04-contador-auditor-fiscal.md`](file:///c:/Users/PAV/Desktop/e-commerce/arkangel/docs/instructivos/04-contador-auditor-fiscal.md)**: Carpeta de Materialidad Fiscal SAT (Arts. 29-A y 69-B CFF), deducibilidad de cuentas incobrables (Art. 27 Fracc. XV LISR), conciliación bancaria y asientos contables en Alegra.
 5. **[`05-portal-deudor-autoservicio.md`](file:///c:/Users/PAV/Desktop/e-commerce/arkangel/docs/instructivos/05-portal-deudor-autoservicio.md)**: Guía del titular deudor: acceso seguro sin password, cálculo de quitas, riel 1-Click SPEI y obtención de Carta Finiquito con sello SHA-256.
 6. **[`06-auditoria-calidad-anexo-tecnico-comercial.md`](file:///c:/Users/PAV/Desktop/e-commerce/arkangel/docs/instructivos/06-auditoria-calidad-anexo-tecnico-comercial.md)**: Anexo técnico para debida diligencia de despachos de cobranza, bancos e instituciones financieras auditadas por CNBV/CONDUSEF.
 

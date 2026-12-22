@@ -164,14 +164,6 @@ export const CATALOGO: readonly RutaDoc[] = [
   { metodo: 'get', ruta: '/api/v1/nom151/{folio}', resumen: 'Verificador público NOM-151 (solo si NOM151_PUBLIC_VERIFY=true; si no, 404)', tag: 'nom151', auth: 'publico' },
   { metodo: 'get', ruta: '/api/v1/nom151/{folio}/document', resumen: 'Documento NOM-151 imprimible (solo si NOM151_PUBLIC_VERIFY=true)', tag: 'nom151', auth: 'publico', tipoExito: 'text/html' },
 
-  /* ── Hermes (análisis asíncrono) ── */
-  { metodo: 'post', ruta: '/api/v1/hermes/forensics/{caseId}', resumen: 'Lanza el análisis forense del caso', tag: 'hermes', auth: 'operador', scope: 'cases:resolve' },
-  { metodo: 'post', ruta: '/api/v1/hermes/skip-trace/{clientId}', resumen: 'Lanza la localización del deudor', tag: 'hermes', auth: 'operador', scope: 'clients:read' },
-  { metodo: 'post', ruta: '/api/v1/hermes/docket-synthesis/{caseId}', resumen: 'Lanza la síntesis del expediente', tag: 'hermes', auth: 'operador', scope: 'cases:write' },
-  { metodo: 'get', ruta: '/api/v1/hermes/jobs/{jobId}', resumen: 'Estado de un trabajo de Hermes', tag: 'hermes', auth: 'operador', scope: 'cases:read' },
-  { metodo: 'get', ruta: '/api/v1/hermes/cases/{caseId}/jobs', resumen: 'Trabajos de Hermes del caso', tag: 'hermes', auth: 'operador', scope: 'cases:read' },
-  { metodo: 'get', ruta: '/api/v1/hermes/clients/{clientId}/jobs', resumen: 'Trabajos de Hermes del deudor', tag: 'hermes', auth: 'operador', scope: 'clients:read' },
-
   /* ── MCP de operador ── */
   { metodo: 'post', ruta: '/api/v1/mcp', resumen: 'MCP de operador (Streamable HTTP, JSON-RPC 2.0)', tag: 'mcp', auth: 'operador', descripcion: 'Cada herramienta exige su propio scope; sin credencial responde 401 con WWW-Authenticate.' },
 

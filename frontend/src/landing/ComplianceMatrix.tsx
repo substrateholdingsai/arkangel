@@ -64,20 +64,6 @@ const COMPLIANCE_DATA: ComplianceItem[] = [
     entity: 'IFT · PROFECO',
   },
   {
-    id: 'sat-materialidad',
-    tag: 'Blindaje Fiscal y Deducción',
-    law: 'CFF Art. 69-B & LISR Art. 27',
-    name: 'Materialidad, Fecha Cierta y Cuentas Incobrables',
-    summary:
-      'Generación de bitácoras de gestión con sellos criptográficos SHA-256 para acreditar ante el Servicio de Administración Tributaria (SAT) la materialidad de la deuda y la imposibilidad práctica de cobro.',
-    traditionalRisk:
-      'El SAT rechaza la deducción de cartera incobrable por falta de comprobación fehaciente de las gestiones de cobro, generando créditos fiscales con recargos y multas de actualización.',
-    arkangelGuarantee:
-      'Expediente completo de incobrabilidad en 1 clic: registros de llamadas, mensajes certificados, constancia NOM-151 y trazabilidad cronológica con fecha cierta incontestable.',
-    articles: ['Código Fiscal de la Federación Arts. 29-A y 69-B', 'Ley del ISR Art. 27 Fracc. XV'],
-    entity: 'Servicio de Administración Tributaria (SAT)',
-  },
-  {
     id: 'custodia-worm',
     tag: 'Conservación Obligatoria',
     law: 'Código de Comercio Art. 49',

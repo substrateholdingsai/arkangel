@@ -5,7 +5,6 @@ Worker de Cloudflare que hace cobranza por **WhatsApp y SMS (Telnyx)** y
 pantalla: *1 botón • 0 tablas*. Incluye **landing pública** (`/`), portal de autoservicio
 del deudor (`/pay/:id`), protocolo **Agent-to-Agent (A2A)**, **Voice AI (Telnyx PSTN)**,
 constancias **NOM-151** con conector ATEB PSC, cuaderno procesal judicial/fiscal SAT y
-agente forense autónomo **Hermes** en Cloudflare Sandboxes.
 
 > **Modo a prueba de fallas**: el operador solo arrastra el CSV de las 6:00 AM y aprieta el botón verde.
 
@@ -14,8 +13,6 @@ build limpios · desplegado en **https://arkangel.arksystems.site**.
 
 - **Worker**: `arkangel-cobranza` → https://arkangel.arksystems.site (también `*.workers.dev`)
 - **D1**: `arkangel-cobranza-db` · **KV**: dedupe/throttle · **Queue**: `arkangel-cobranza-queue` (+ DLQ `arkangel-cobranza-dlq`)
-- **R2**: `arkangel-contabilidad` (cortes) · `arkangel-hermes-snapshots` (memoria Hermes)
-- **Durable Objects**: `CallLockDO`, `RateLimiterDO`, `CallSessionDO`, `HermesSandboxDO`
 - **Cron**: `0 12 * * *` (06:00 AM CDMX, cobranza) · `59 5 * * *` (23:59 CDMX, contabilidad)
 - **Migraciones D1**: `0001`–`0014`
 
@@ -29,7 +26,6 @@ build limpios · desplegado en **https://arkangel.arksystems.site**.
 | Canales | Telnyx (WhatsApp Business API v2 & SMS & Voice AI PSTN) · Resend (Email) · Conekta/Cobre (pagos SPEI) |
 | Frontend | React 18 + Tailwind 3.4 (Vite) servido como static assets del Worker (landing + consola + portal) |
 | Design System | `design-system/` — tokens + preset Tailwind + componentes (ver `design-system/README.md`) |
-| Sandboxes | Cloudflare Sandboxes (`@cloudflare/sandbox`, Firecracker microVMs) para el agente Hermes |
 
 ## Capacidades principales
 
@@ -43,8 +39,6 @@ build limpios · desplegado en **https://arkangel.arksystems.site**.
 - **Protocolo A2A**: handshake con secreto financiero, motor algorítmico de quitas anti-jailbreak, servidor MCP JSON-RPC 2.0.
 - **Voice AI (Telnyx)**: marcación PSTN México (+52), AMD, grabación estéreo opt-in, transferencia en caliente a humano, softphone WebRTC.
 - **NOM-151 + ATEB PSC**: constancias digitales con hash SHA-256; conector dual-engine (Modo A oficial / Modo B presuntivo) y custodia WORM (10 años, Art. 49 CCom).
-- **Cuaderno procesal judicial & Carpeta SAT**: expediente imprimible (Art. 1298-A CCom), intereses 6% (Art. 362 CCom), materialidad fiscal (Arts. 29-A, 69-B CFF; 27-XV LISR).
-- **Agente Hermes (Sprint 14)**: skip-tracing patrimonial (RPPC/SAT), peritaje SAT 69-B, síntesis del cuaderno judicial, persistencia episódica en R2 + WORM.
 - **Landing pública**: página de marketing con blindaje legal NOM-151, tour de producto, calculadora ROI y whitepaper técnico.
 
 ## Design system
@@ -156,7 +150,6 @@ Bucket de R2 (crear una vez):
 
 ```bash
 npx wrangler r2 bucket create arkangel-contabilidad
-npx wrangler r2 bucket create arkangel-hermes-snapshots
 ```
 
 Namespace KV dedicado (opcional, cache de cuentas Alegra):
@@ -264,7 +257,6 @@ Matriz completa de endpoints en `docs/map.md` §3.
 | `POST` | `/api/v1/a2a/negotiate` | público/token | Negociación algorítmica de quita |
 | `GET` | `/api/v1/a2a/agreement/:id` | público/token | Detalle del convenio |
 | `POST` | `/api/v1/a2a/mcp` | público/token | Servidor MCP JSON-RPC 2.0 |
-| `GET` | `/api/v1/hermes/*` | `cases:read` | Skip-trace, peritaje SAT 69-B, síntesis judicial |
 | `GET/PUT` | `/api/v1/tenant/settings` | `legal:read`/`legal:config` | Configuración legal/operativa del despacho |
 | `GET/PUT` | `/api/v1/tenant/channels` | `legal:read`/`legal:config` | Canales operativos del despacho |
 | `POST` | `/api/v1/tenant/channels/test` | `legal:read` | Test de conectividad de canal |
@@ -564,7 +556,6 @@ rezago: el corte de "hoy" todavía no existe).
 - `docs/map.md` — mapa completo del proyecto, matriz de endpoints, esquema D1, bitácora de sprints.
 - `docs/alegra-mcp-contract.md` — contrato MCP de Alegra (congelado por test).
 - `docs/spike-voz.md` — spike de voz (cerrado como antecedente superado por Telnyx Voice AI).
-- `docs/spike-hermes-flare.md` — diseño arquitectónico de Hermes en Cloudflare Sandboxes.
 - `docs/ARKANGEL-MERIDIAN.md` — anexo técnico, auditoría de calidad y propuesta comercial.
 - `docs/instructivos/` — manuales por nivel de usuario (admin, abogado, operador, contador, deudor, auditoría).
 - `design-system/README.md` — reutilización del design system en otros proyectos.

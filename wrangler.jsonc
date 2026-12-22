@@ -68,9 +68,7 @@
       ],
       "kv_namespaces": [{ "binding": "KV", "id": "placeholder-sandbox-kv-id" }],
       "r2_buckets": [
-        { "binding": "R2", "bucket_name": "placeholder-sandbox-r2-bucket" },
-        { "binding": "HERMES_MEMORY_BUCKET", "bucket_name": "placeholder-sandbox-hermes-bucket" }
-      ],
+        { "binding": "R2", "bucket_name": "placeholder-sandbox-r2-bucket" },      ],
       "queues": {
         "producers": [{ "binding": "COBRANZA_QUEUE", "queue": "placeholder-sandbox-cobranza-queue" }],
         "consumers": [
@@ -88,9 +86,7 @@
         "bindings": [
           { "name": "CALL_LOCK", "class_name": "CallLockDO" },
           { "name": "RATE_LIMITER", "class_name": "RateLimiterDO" },
-          { "name": "CALL_SESSION", "class_name": "CallSessionDO" },
-          { "name": "HERMES_SANDBOX", "class_name": "HermesSandboxDO" },
-          { "name": "FREQUENCY_CAP", "class_name": "FrequencyCapDO" },
+          { "name": "CALL_SESSION", "class_name": "CallSessionDO" },          { "name": "FREQUENCY_CAP", "class_name": "FrequencyCapDO" },
           { "name": "CAMPAIGN_RUNNER", "class_name": "CampaignRunnerDO" },
           { "name": "TRUNK_GOVERNOR", "class_name": "TrunkGovernorDO" }
         ]
@@ -112,10 +108,6 @@
       "binding": "R2",
       "bucket_name": "arkangel-contabilidad",
     },
-    {
-      "binding": "HERMES_MEMORY_BUCKET",
-      "bucket_name": "arkangel-hermes-snapshots",
-    },
   ],
   "queues": {
     "producers": [{ "binding": "COBRANZA_QUEUE", "queue": "arkangel-cobranza-queue" }],
@@ -133,9 +125,7 @@
     "bindings": [
       { "name": "CALL_LOCK", "class_name": "CallLockDO" },
       { "name": "RATE_LIMITER", "class_name": "RateLimiterDO" },
-      { "name": "CALL_SESSION", "class_name": "CallSessionDO" },
-      { "name": "HERMES_SANDBOX", "class_name": "HermesSandboxDO" },
-      { "name": "FREQUENCY_CAP", "class_name": "FrequencyCapDO" },
+      { "name": "CALL_SESSION", "class_name": "CallSessionDO" },      { "name": "FREQUENCY_CAP", "class_name": "FrequencyCapDO" },
       { "name": "CAMPAIGN_RUNNER", "class_name": "CampaignRunnerDO" },
       { "name": "TRUNK_GOVERNOR", "class_name": "TrunkGovernorDO" },
     ],

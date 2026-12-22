@@ -930,40 +930,7 @@ export const api = {
       `/api/v1/nom151/cases/${encodeURIComponent(caseId)}/worm-chain`
     ),
 
-  // Agente Autónomo Hermes en Cloudflare Sandboxes (Hermes-flare)
-  requestHermesForensics: (caseId: string, documentsR2Urls?: string[]) =>
-    request<{ ok: boolean; job: HermesJob }>(
-      `/api/v1/hermes/forensics/${encodeURIComponent(caseId)}`,
-      {
-        method: 'POST',
-        body: JSON.stringify({ documentsR2Urls }),
-      }
-    ),
 
-  requestHermesSkipTrace: (clientId: string, caseId?: string) =>
-    request<{ ok: boolean; job: HermesJob }>(
-      `/api/v1/hermes/skip-trace/${encodeURIComponent(clientId)}`,
-      {
-        method: 'POST',
-        body: JSON.stringify({ caseId }),
-      }
-    ),
-
-  requestHermesDocketSynthesis: (caseId: string) =>
-    request<{ ok: boolean; job: HermesJob }>(
-      `/api/v1/hermes/docket-synthesis/${encodeURIComponent(caseId)}`,
-      {
-        method: 'POST',
-      }
-    ),
-
-  getHermesJob: (jobId: string) =>
-    request<{ ok: boolean; job: HermesJob }>(`/api/v1/hermes/jobs/${encodeURIComponent(jobId)}`),
-
-  listHermesJobsForCase: (caseId: string) =>
-    request<{ ok: boolean; jobs: HermesJob[] }>(
-      `/api/v1/hermes/cases/${encodeURIComponent(caseId)}/jobs`
-    ),
 };
 
 export interface DebtorPortalFinancials {
@@ -1160,11 +1127,6 @@ export interface JudicialDocketData {
     fundamentoRetencion: string;
     hashExpedienteSha256: string;
   };
-  sustentoFiscalSat: {
-    materialidadComprobada: boolean;
-    articulosAplicables: string[];
-    resumenMaterialidad: string;
-  };
 }
 
 export interface WormChainVerification {
@@ -1175,17 +1137,3 @@ export interface WormChainVerification {
   checkedAt: string;
 }
 
-export interface HermesJob {
-  id: string;
-  tenantId: string;
-  caseId: string | null;
-  clientId: string | null;
-  taskType: 'skip_trace' | 'sat_materiality' | 'judicial_synthesis';
-  status: 'pending' | 'processing' | 'completed' | 'failed';
-  resultSummary: string | null;
-  resultPayload: any;
-  wormEntryHash: string | null;
-  r2SnapshotPath: string | null;
-  createdAt: string;
-  updatedAt: string;
-}

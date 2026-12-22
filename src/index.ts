@@ -16,7 +16,6 @@ import { handleContabilidadDaily } from './cron/contabilidadDaily';
 import { CallLockDO } from './durable/call-lock';
 import { RateLimiterDO } from './durable/rate-limiter';
 import { CallSessionDO } from './durable/call-session';
-import { HermesSandboxDO } from './durable/hermes-sandbox';
 import { FrequencyCapDO } from './durable/frequency-cap';
 import { CampaignRunnerDO } from './durable/campaign-runner';
 import { TrunkGovernorDO } from './durable/trunk-governor';
@@ -25,7 +24,6 @@ export {
   CallLockDO,
   RateLimiterDO,
   CallSessionDO,
-  HermesSandboxDO,
   FrequencyCapDO,
   CampaignRunnerDO,
   TrunkGovernorDO,

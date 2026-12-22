@@ -1,4 +1,4 @@
-import { Hono } from 'hono';
+﻿import { Hono } from 'hono';
 import { describe, expect, it } from 'vitest';
 import { nom151 } from '../src/routes/nom151';
 import { recordWormAuditEntry, verifyWormChain } from '../src/services/custodyWorm';
@@ -412,11 +412,16 @@ describe('Conector ATEB Servicios PSC y Cuaderno Judicial NOM-151', () => {
 
     // Prueba de renderizado HTML imprimible
     const html = renderJudicialDocketHtml(docket!);
-    expect(html).toContain('CUADERNO DE PRUEBAS ELECTRÓNICAS Y MATERIALIDAD FISCAL');
+    expect(html).toContain('CUADERNO DE PRUEBAS ELECTRÓNICAS');
+    expect(html).not.toContain('MATERIALIDAD');
+    expect(html).not.toContain('MATERIALIDAD');
     expect(html).toContain('Garza & Asociados Cobranza Corporativa S.C.');
     expect(html).toContain('Mauricio Garza Toussaint');
     expect(html).toContain('ARTÍCULO 1298-A DEL CÓDIGO DE COMERCIO');
-    expect(html).toContain('Artículo 29-A CFF');
+    expect(html).not.toContain('MATERIALIDAD');
+    expect(html).not.toContain('Artículo 29-A CFF');
+    expect(html).not.toContain('69-B');
+    expect(html).not.toContain('PERITAJE');
   });
 
   it('expone las rutas HTTP de expediente judicial, settings de ATEB y cadena WORM', async () => {

@@ -271,7 +271,7 @@ export function renderJudicialDocketHtml(docket: JudicialDocketData): string {
 <html lang="es">
 <head>
   <meta charset="UTF-8">
-  <title>Cuaderno Judicial y Materialidad Fiscal · ${docket.folioExpediente}</title>
+  <title>Cuaderno Judicial · ${docket.folioExpediente}</title>
   <style>
     @page { size: letter; margin: 18mm 15mm 20mm 15mm; }
     body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; color: #0f172a; line-height: 1.45; font-size: 12px; margin: 0; padding: 24px; background: #fff; }
@@ -306,7 +306,7 @@ export function renderJudicialDocketHtml(docket: JudicialDocketData): string {
 
   <div class="header-box">
     <div>
-      <h1 class="title">CUADERNO DE PRUEBAS ELECTRÓNICAS Y MATERIALIDAD FISCAL</h1>
+      <h1 class="title">CUADERNO DE PRUEBAS ELECTRÓNICAS</h1>
       <div class="subtitle">${docket.viaProcesal}</div>
       <div style="font-size: 11px; color: #64748b;">
         <strong>TRIBUNAL COMPETENTE:</strong> ${docket.tribunalCompetente}
