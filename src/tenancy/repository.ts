@@ -63,6 +63,8 @@ interface TenantRow {
   marca_comercial?: string | null;
   comm_max_por_semana?: number | null;
   comm_optout_scope?: string | null;
+  clabe_cobro?: string | null;
+  promesa_gracia_dias?: number | null;
 }
 
 export interface TenantChannelRow {
@@ -106,6 +108,7 @@ function mapTenant(row: TenantRow): Tenant {
     created_at: row.created_at,
     updated_at: row.updated_at,
     ...mapJerarquia(row),
+    clabe_cobro: row.clabe_cobro ?? null,
   };
 }
 

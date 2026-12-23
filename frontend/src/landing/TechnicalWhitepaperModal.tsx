@@ -181,17 +181,6 @@ export const TechnicalWhitepaperModal: React.FC<TechnicalWhitepaperModalProps> =
                     Supresión total de lenguaje amenazante o cobranza a referencias personales.
                   </div>
                 </div>
-
-                <div className="p-3 rounded-lg bg-slate-950 border border-slate-800">
-                  <span className="font-bold text-emerald-400">
-                    CFF Arts. 29-A, 69-B y LISR Art. 27 Fracc. XV:
-                  </span>
-                  <div className="text-xs text-slate-300 mt-1">
-                    Generación de la carpeta de materialidad y fecha cierta para desvirtuar
-                    presunción de operaciones inexistentes y deducir créditos incobrables por
-                    imposibilidad práctica de cobro.
-                  </div>
-                </div>
               </div>
             </div>
           )}

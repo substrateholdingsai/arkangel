@@ -138,6 +138,7 @@
     { "tag": "v5", "new_sqlite_classes": ["FrequencyCapDO"] },
     { "tag": "v6", "new_sqlite_classes": ["CampaignRunnerDO"] },
     { "tag": "v7", "new_sqlite_classes": ["TrunkGovernorDO"] },
+    { "tag": "v8", "deleted_classes": ["HermesSandboxDO"] },
   ],
   "observability": { "enabled": true },
   "triggers": { "crons": ["0 12 * * *", "59 5 * * *"] },

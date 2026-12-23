@@ -2,8 +2,8 @@ import { parseCsvRows } from '../lib/csv';
 import { formatMXN, parseAmountToCents } from '../lib/money';
 import { normalizePhone } from '../lib/phone';
 import type { TenantContext } from '../tenancy/types';
-import { nowIso } from './db';
-import { listPendingDebts, markDebtStatus } from './deudas';
+import { newId, nowIso } from './db';
+import { listPendingDebts } from './deudas';
 import { logEvent } from './eventos';
 import { recordMessage } from './mensajes';
 import { notifyArkLedgerPayment } from './arkLedgerWebhook';
@@ -13,26 +13,18 @@ export type PaymentSource =
   'cobre_spei' | 'conekta_spei' | 'csv_legacy' | 'api_webhook' | 'manual_operator';
 
 export interface CanonicalPaymentInput {
-  /** Clave de rastreo SPEI, movement_id de Cobre o folio único bancario (idempotencia). */
   trackingKey?: string | null;
-  /** CLABE de 18 dígitos (match 100% determinista contra contracts.clabe). */
   clabe?: string | null;
-  /** Folio de factura, referencia de deuda o ID de caso. */
   reference?: string | null;
-  /** Teléfono del deudor. */
   phone?: string | null;
-  /** Correo electrónico del deudor. */
   email?: string | null;
-  /** Monto pagado en centavos MXN. */
   amountCents: number;
-  /** Origen del pago. */
   source: PaymentSource;
-  /** Fecha/hora ISO del pago. */
   paidAt?: string | null;
 }
 
 export interface ReconcileResult {
-  status: 'reconciled' | 'duplicate' | 'unmatched';
+  status: 'reconciled' | 'duplicate' | 'unmatched' | 'ambiguous';
   clientId: string | null;
   clientName: string | null;
   caseId: string | null;
@@ -48,15 +40,11 @@ export interface BatchReconcileSummary {
   reconciled: number;
   duplicate: number;
   unmatched: number;
+  ambiguous?: number;
   totalReconciledCents: number;
   results: ReconcileResult[];
 }
 
-/**
- * Concilia un pago canónico contra contratos (CLABE), deudas (referencia), teléfono o email.
- * Es idempotente por `trackingKey`: si el mismo SPEI de Cobre o fila de CSV llega dos veces,
- * la segunda llamada devuelve `duplicate` sin alterar saldos.
- */
 export async function reconcilePayment(
   ctx: TenantContext,
   input: CanonicalPaymentInput
@@ -78,12 +66,12 @@ export async function reconcilePayment(
     };
   }
 
-  // 1. Idempotencia por trackingKey en la tabla events
+  // 1. Idempotencia por trackingKey en payments (índice único)
   if (trackingKey) {
     const existing = await ctx.env.DB.prepare(
-      `SELECT id FROM events WHERE tenant_id = ? AND type = 'pago.conciliado' AND payload LIKE ? LIMIT 1`
+      `SELECT id FROM payments WHERE tenant_id = ? AND tracking_key = ? LIMIT 1`
     )
-      .bind(ctx.tenantId, `%"trackingKey":"${trackingKey.replace(/"/g, '')}"%`)
+      .bind(ctx.tenantId, trackingKey)
       .first<{ id: string }>();
 
     if (existing) {
@@ -101,73 +89,146 @@ export async function reconcilePayment(
     }
   }
 
-  // 2. Resolución determinista del cliente: CLABE -> Referencia -> Teléfono -> Email
+  // 2. Resolución determinista del cliente: Referencia -> Teléfono -> Email -> CLABE
+  // CLABE compartida por varios clientes no identifica por sí sola.
   let clientId: string | null = null;
   let matchedBy: ReconcileResult['matchedBy'] = null;
-
-  const cleanClabe = input.clabe?.replace(/[\s-]/g, '').trim() || null;
-  if (cleanClabe && /^\d{16,18}$/.test(cleanClabe)) {
-    const contractRow = await ctx.env.DB.prepare(
-      'SELECT client_id FROM contracts WHERE tenant_id = ? AND clabe = ? ORDER BY updated_at DESC LIMIT 1'
-    )
-      .bind(ctx.tenantId, cleanClabe)
-      .first<{ client_id: string }>();
-    if (contractRow?.client_id) {
-      clientId = contractRow.client_id;
-      matchedBy = 'clabe';
-    }
-  }
+  let ambiguous = false;
+  let clabeShared = false;
+  const candidates: Array<{ id: string; by: ReconcileResult['matchedBy'] }> = [];
 
   const cleanRef = input.reference?.trim() || null;
-  if (!clientId && cleanRef) {
+  if (cleanRef) {
     const caseRow = await ctx.env.DB.prepare(
       'SELECT client_id FROM cases WHERE tenant_id = ? AND id = ? LIMIT 1'
     )
       .bind(ctx.tenantId, cleanRef)
       .first<{ client_id: string }>();
     if (caseRow?.client_id) {
-      clientId = caseRow.client_id;
-      matchedBy = 'reference';
+      candidates.push({ id: caseRow.client_id, by: 'reference' });
     } else {
       const debtRow = await ctx.env.DB.prepare(
-        'SELECT client_id FROM debts WHERE tenant_id = ? AND description LIKE ? ORDER BY updated_at DESC LIMIT 1'
+        'SELECT client_id FROM debts WHERE tenant_id = ? AND folio = ? LIMIT 1'
       )
-        .bind(ctx.tenantId, `%${cleanRef}%`)
+        .bind(ctx.tenantId, cleanRef)
         .first<{ client_id: string }>();
       if (debtRow?.client_id) {
-        clientId = debtRow.client_id;
-        matchedBy = 'reference';
+        candidates.push({ id: debtRow.client_id, by: 'reference' });
       }
     }
   }
 
   const normalizedPhone = input.phone ? normalizePhone(input.phone) : null;
-  if (!clientId && normalizedPhone) {
-    const clientRow = await ctx.env.DB.prepare(
+  if (normalizedPhone) {
+  const clientRow = await ctx.env.DB.prepare(
       'SELECT id FROM clients WHERE tenant_id = ? AND phone = ? LIMIT 1'
     )
       .bind(ctx.tenantId, normalizedPhone)
       .first<{ id: string }>();
     if (clientRow?.id) {
-      clientId = clientRow.id;
-      matchedBy = 'phone';
+      candidates.push({ id: clientRow.id, by: 'phone' });
     }
   }
 
   const cleanEmail = input.email?.trim().toLowerCase() || null;
-  if (!clientId && cleanEmail) {
+  if (cleanEmail) {
     const clientRow = await ctx.env.DB.prepare(
       'SELECT id FROM clients WHERE tenant_id = ? AND lower(email) = ? LIMIT 1'
     )
       .bind(ctx.tenantId, cleanEmail)
       .first<{ id: string }>();
     if (clientRow?.id) {
-      clientId = clientRow.id;
-      matchedBy = 'email';
+      candidates.push({ id: clientRow.id, by: 'email' });
     }
   }
 
+  const cleanClabe = input.clabe?.replace(/[\s-]/g, '').trim() || null;
+  if (cleanClabe && /^\d{16,18}$/.test(cleanClabe)) {
+    let pushed = false;
+    try {
+      const contracts = await ctx.env.DB.prepare(
+        'SELECT client_id FROM contracts WHERE tenant_id = ? AND clabe = ?'
+      )
+        .bind(ctx.tenantId, cleanClabe)
+        .all<{ client_id: string }>();
+      const ids = Array.from(new Set((contracts.results ?? []).map((r: any) => r.client_id).filter(Boolean)));
+      if (ids.length === 1) {
+        candidates.push({ id: ids[0]!, by: 'clabe' });
+        pushed = true;
+      } else if (ids.length > 1) {
+        clabeShared = true;
+      }
+    } catch {
+      /* ignore */
+    }
+    if (!pushed && !clabeShared) {
+      const contractRow = await ctx.env.DB.prepare(
+        'SELECT client_id FROM contracts WHERE tenant_id = ? AND clabe = ? ORDER BY updated_at DESC LIMIT 1'
+      )
+        .bind(ctx.tenantId, cleanClabe)
+        .first<{ client_id: string }>();
+      if (contractRow?.client_id) {
+        candidates.push({ id: contractRow.client_id, by: 'clabe' });
+      }
+    }
+  }
+
+  // Detectar conflicto entre identificadores
+  const distinctIds = Array.from(new Set(candidates.map((c) => c.id)));
+  if (distinctIds.length > 1) {
+    ambiguous = true;
+  } else if (distinctIds.length === 1) {
+    clientId = distinctIds[0]!;
+    matchedBy = candidates[0]!.by;
+  } else if (clabeShared) {
+    ambiguous = true;
+  }
+
+  if (ambiguous) {
+    await logEvent(ctx, 'pago.ambiguo', {
+      clientId: null,
+      payload: { amountCents, trackingKey, clabe: cleanClabe },
+    });
+    return {
+      status: 'ambiguous',
+      clientId: null,
+      clientName: null,
+      caseId: null,
+      matchedBy: null,
+      appliedCents: 0,
+      remainingCents: 0,
+      fullyPaid: false,
+      trackingKey,
+    };
+  }
+
   if (!clientId) {
+    // CLABE compartida sin otros datos
+    if (cleanClabe) {
+      const contracts = await ctx.env.DB.prepare(
+        'SELECT client_id FROM contracts WHERE tenant_id = ? AND clabe = ?'
+      )
+        .bind(ctx.tenantId, cleanClabe)
+        .all<{ client_id: string }>();
+      const ids = Array.from(new Set((contracts.results ?? []).map((r: any) => r.client_id).filter(Boolean)));
+      if (ids.length > 1) {
+        await logEvent(ctx, 'pago.ambiguo', {
+          clientId: null,
+          payload: { amountCents, trackingKey, clabe: cleanClabe },
+        });
+        return {
+          status: 'ambiguous',
+          clientId: null,
+          clientName: null,
+          caseId: null,
+          matchedBy: null,
+          appliedCents: 0,
+          remainingCents: 0,
+          fullyPaid: false,
+          trackingKey,
+        };
+      }
+    }
     return {
       status: 'unmatched',
       clientId: null,
@@ -186,43 +247,122 @@ export async function reconcilePayment(
   )
     .bind(ctx.tenantId, clientId)
     .first<{ name: string }>();
+  // debug removed
+
   const clientName = clientInfo?.name ?? 'Cliente';
 
-  // 3. Aplicación del pago sobre deudas pendientes (FIFO por fecha de vencimiento)
   const pendingDebts = await listPendingDebts(ctx, clientId);
-  let remainingPayment = amountCents;
-  let remainingDebtCents = 0;
+  const targetDebtByFolio =
+    cleanRef && pendingDebts.length
+      ? pendingDebts.find((d) => d.folio === cleanRef || d.id === cleanRef) ?? null
+      : null;
 
-  for (const debt of pendingDebts) {
+  if (!targetDebtByFolio && pendingDebts.length > 1 && !cleanRef) {
+    await logEvent(ctx, 'pago.ambiguo', {
+      caseId: null,
+      clientId,
+      payload: { amountCents, trackingKey, pendingDebts: pendingDebts.map((d) => d.id) },
+    });
+    return {
+      status: 'ambiguous',
+      clientId,
+      clientName,
+      caseId: null,
+      matchedBy,
+      appliedCents: 0,
+      remainingCents: pendingDebts.reduce((s, d) => s + d.amount_cents, 0),
+      fullyPaid: false,
+      trackingKey,
+    };
+  }
+
+  const debtsToApply = targetDebtByFolio ? [targetDebtByFolio] : pendingDebts;
+  const totalDebtBefore = debtsToApply.reduce((s, d) => s + d.amount_cents, 0);
+
+  // 4. Aplicar pago: fila payments + abono en el mismo batch
+  const payId = newId('pay');
+  const statements: any[] = [];
+  statements.push(
+    ctx.env.DB.prepare(
+      `INSERT INTO payments (id, tenant_id, client_id, case_id, amount_cents, source, tracking_key, paid_at, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    ).bind(
+      payId,
+      ctx.tenantId,
+      clientId,
+      null,
+      amountCents,
+      input.source,
+      trackingKey,
+      input.paidAt ?? nowIso(),
+      nowIso()
+    )
+  );
+
+  let remainingPayment = amountCents;
+  for (const debt of debtsToApply) {
+    if (remainingPayment <= 0) break;
     if (remainingPayment >= debt.amount_cents) {
       remainingPayment -= debt.amount_cents;
-      await markDebtStatus(ctx, debt.id, 'paid');
-    } else if (remainingPayment > 0) {
+      statements.push(
+        ctx.env.DB.prepare(
+          `UPDATE debts SET status = ?, updated_at = ? WHERE tenant_id = ? AND id = ?`
+        ).bind('paid', nowIso(), ctx.tenantId, debt.id)
+      );
+    } else {
       const newDebtAmount = debt.amount_cents - remainingPayment;
       remainingPayment = 0;
-      remainingDebtCents += newDebtAmount;
-      await ctx.env.DB.prepare(
-        'UPDATE debts SET amount_cents = ?, updated_at = ? WHERE tenant_id = ? AND id = ?'
-      )
-        .bind(newDebtAmount, nowIso(), ctx.tenantId, debt.id)
-        .run();
-    } else {
-      remainingDebtCents += debt.amount_cents;
+      statements.push(
+        ctx.env.DB.prepare(
+          `UPDATE debts SET amount_cents = ?, updated_at = ? WHERE tenant_id = ? AND id = ?`
+        ).bind(newDebtAmount, nowIso(), ctx.tenantId, debt.id)
+      );
     }
   }
 
-  const fullyPaid = remainingDebtCents === 0;
+  const fullyPaid = amountCents >= totalDebtBefore;
+  const remainingCents = Math.max(0, totalDebtBefore - amountCents);
 
-  // Si fue pago parcial, sincronizamos el contrato para que Regla 8.1 valide el nuevo saldo insoluto
-  if (!fullyPaid && remainingDebtCents > 0) {
+  try {
+    if (typeof ctx.env.DB.batch === 'function') {
+      await ctx.env.DB.batch(statements);
+    } else {
+      for (const st of statements) await st.run();
+    }
+  } catch (err) {
+    if (trackingKey) {
+      const existing = await ctx.env.DB.prepare(
+        `SELECT id FROM payments WHERE tenant_id = ? AND tracking_key = ? LIMIT 1`
+      )
+        .bind(ctx.tenantId, trackingKey)
+        .first<{ id: string }>();
+      if (existing) {
+        return {
+          status: 'duplicate',
+          clientId: null,
+          clientName: null,
+          caseId: null,
+          matchedBy: null,
+          appliedCents: 0,
+          remainingCents: 0,
+          fullyPaid: false,
+          trackingKey,
+        };
+      }
+    }
+    throw err;
+  }
+
+  // Si fue pago parcial, sincronizamos el contrato
+  if (!fullyPaid && remainingCents > 0) {
     await ctx.env.DB.prepare(
       'UPDATE contracts SET monto_pactado_cents = ?, updated_at = ? WHERE tenant_id = ? AND client_id = ?'
     )
-      .bind(remainingDebtCents, nowIso(), ctx.tenantId, clientId)
+      .bind(remainingCents, nowIso(), ctx.tenantId, clientId)
       .run();
   }
 
-  // 4. Actualizar el caso más reciente del cliente (sacarlo de la cola si ya pagó)
+  // 5. Actualizar el caso más reciente del cliente
   const activeCase = await ctx.env.DB.prepare(
     'SELECT id, status, amount_cents FROM cases WHERE tenant_id = ? AND client_id = ? ORDER BY case_date DESC LIMIT 1'
   )
@@ -242,12 +382,12 @@ export async function reconcilePayment(
       await ctx.env.DB.prepare(
         'UPDATE cases SET amount_cents = ?, updated_at = ? WHERE tenant_id = ? AND id = ?'
       )
-        .bind(remainingDebtCents, nowIso(), ctx.tenantId, activeCase.id)
+        .bind(remainingCents, nowIso(), ctx.tenantId, activeCase.id)
         .run();
     }
   }
 
-  // 5. Cerrar promesas abiertas como cumplidas (fulfilled) y formalizar convenios si liquidó
+  // 6. Cerrar promesas y convenios si liquidó
   if (fullyPaid) {
     await ctx.env.DB.prepare(
       "UPDATE promises SET status = 'fulfilled' WHERE tenant_id = ? AND client_id = ? AND status = 'open'"
@@ -262,7 +402,7 @@ export async function reconcilePayment(
       .run();
   }
 
-  // 6. Registrar mensaje de sistema en el historial y evento de auditoría
+  // 7. Mensaje y evento
   const sourceLabel =
     input.source === 'cobre_spei'
       ? 'Cobre SPEI Webhook'
@@ -281,7 +421,7 @@ export async function reconcilePayment(
       channel: 'whatsapp',
       direction: 'inbound',
       providerId: trackingKey ? `pay_${trackingKey}` : `pay_${Date.now()}`,
-      body: `[✅ ${sourceLabel}] Pago conciliado por ${formatMXN(amountCents)}${trackingKey ? ` · Rastreo: ${trackingKey}` : ''} (Match por ${matchedBy}). ${fullyPaid ? 'Cuenta liquidada — cliente retirado de la cola de cobranza.' : `Saldo restante: ${formatMXN(remainingDebtCents)}.`}`,
+      body: `[✅ ${sourceLabel}] Pago conciliado por ${formatMXN(amountCents)}${trackingKey ? ` · Rastreo: ${trackingKey}` : ''} (Match por ${matchedBy}). ${fullyPaid ? 'Cuenta liquidada — cliente retirado de la cola de cobranza.' : `Saldo restante: ${formatMXN(remainingCents)}.`}`,
       status: 'received',
       meta: {
         payment_reconciled: true,
@@ -301,13 +441,13 @@ export async function reconcilePayment(
       trackingKey,
       matchedBy,
       amountCents,
-      remainingCents: remainingDebtCents,
+      remainingCents,
       fullyPaid,
       paidAt: input.paidAt ?? nowIso(),
     },
   });
 
-  // 7. Notificación de pago a ark-ledger (CANACO Mérida / Integración Contable)
+  // 8. Notificación ark-ledger
   if (ctx.tenantId === 'canaco_merida' || ctx.env.ARK_LEDGER_WEBHOOK_URL) {
     try {
       let rfc: string | null = null;
@@ -337,6 +477,17 @@ export async function reconcilePayment(
     }
   }
 
+  // update case_id in payments row if case found
+  if (caseId) {
+    try {
+      await ctx.env.DB.prepare('UPDATE payments SET case_id = ? WHERE tenant_id = ? AND id = ?')
+        .bind(caseId, ctx.tenantId, payId)
+        .run();
+    } catch {
+      /* ignore */
+    }
+  }
+
   return {
     status: 'reconciled',
     clientId,
@@ -344,7 +495,7 @@ export async function reconcilePayment(
     caseId,
     matchedBy,
     appliedCents: amountCents,
-    remainingCents: remainingDebtCents,
+    remainingCents,
     fullyPaid,
     trackingKey,
   };
@@ -358,6 +509,7 @@ export async function reconcilePaymentBatch(
   let reconciled = 0;
   let duplicate = 0;
   let unmatched = 0;
+  let ambiguous = 0;
   let totalReconciledCents = 0;
 
   for (const item of items) {
@@ -368,6 +520,8 @@ export async function reconcilePaymentBatch(
       totalReconciledCents += res.appliedCents;
     } else if (res.status === 'duplicate') {
       duplicate++;
+    } else if (res.status === 'ambiguous') {
+      ambiguous++;
     } else {
       unmatched++;
     }
@@ -378,15 +532,12 @@ export async function reconcilePaymentBatch(
     reconciled,
     duplicate,
     unmatched,
+    ambiguous,
     totalReconciledCents,
     results,
   };
 }
 
-/**
- * Parser agnóstico para CSV de pagos bancarios legacy (BBVA, Banorte, Santander, STP, Excel).
- * Detecta columnas como: clabe, monto/importe/abono, rastreo/referencia/folio, telefono, email.
- */
 export function parsePaymentCsv(csvText: string): CanonicalPaymentInput[] {
   const rows = parseCsvRows(csvText);
   if (rows.length === 0) return [];

@@ -45,6 +45,7 @@ export interface Debt {
   status: 'pending' | 'promised' | 'paid' | 'cancelled';
   description: string | null;
   source: string | null;
+  folio?: string | null;
   created_at: string;
   updated_at: string;
 }

@@ -396,7 +396,7 @@ export function renderJudicialDocketHtml(docket: JudicialDocketData): string {
     </tbody>
   </table>
 
-  <div class="section-title" style="margin-top: 24px;">VII. CONSTANCIA DE CUSTODIA WORM Y NO-ALTERABILIDAD (ART. 49 CÓDIGO DE COMERCIO)</div>
+  <div class="section-title" style="margin-top: 24px;">VI. CONSTANCIA DE CUSTODIA WORM Y NO-ALTERABILIDAD (ART. 49 CÓDIGO DE COMERCIO)</div>
   <div style="font-size: 11px; margin-bottom: 8px;">
     Estado de Cadena Criptográfica: <strong style="color: ${docket.custodiaWorm.cadenaValida ? '#16a34a' : '#dc2626'}">
       ${docket.custodiaWorm.cadenaValida ? '✓ ÍNTEGRA Y CONCILIADA' : '⚠️ ATENCIÓN: INCONSISTENCIA DETECTADA'}

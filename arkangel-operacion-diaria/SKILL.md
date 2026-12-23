@@ -1,5 +1,6 @@
 ---
 name: arkangel-operacion-diaria
+description: Ejecuta la operación diaria de cobranza en Arkangel. Usar cuando el usuario pida revisar la cartera del día, priorizar casos, disparar campañas, gestionar promesas vencidas, o realizar la rutina matutina/vespertina de cobranza. Incluye priorización Sherman + solvencia, respeto estricto a NOM-184 y motor legal fail-closed.
 ---
 
 # Arkangel — Operación Diaria
@@ -55,9 +56,9 @@ Sigue este orden exacto:
 ### Paso 2 — Matriz de Priorización
 Ordena los casos bajo la siguiente jerarquía estricta:
 1. **Promesas rotas / vencidas**: Máxima urgencia de recuperación.
-3. **Score Sherman v2 más alto**: Casos con mayor propensión de pago y menor mora relativa.
-4. **Casos sin contacto hoy**: Deudores que no han sido tocados en las últimas 24 horas.
-5. **Resto de cartera**: Casos en seguimiento regular.
+2. **Score Sherman v2 más alto**: Casos con mayor propensión de pago y menor mora relativa.
+3. **Casos sin contacto hoy**: Deudores que no han sido tocados en las últimas 24 horas.
+4. **Resto de cartera**: Casos en seguimiento regular.
 
 *Exclusión preventiva*: Marca y excluye de cualquier intento de contacto a deudores con `status = 'dnd'`, litigio activo, o que ya tengan 3 contactos registrados en las últimas 24h.
 
@@ -73,7 +74,7 @@ Resumen de Operación Diaria — [Fecha] — [Nombre del Despacho]
 • Casos que superan umbral (requieren supervisor): XX
 
 Propuesta de Ejecución:
-1. Llamar vía Voice AI Telnyx a los [X] casos de mayor prioridad (Promesas rotas / Clase A).
+1. Llamar vía Voice AI Telnyx a los [X] casos de mayor prioridad (Promesas rotas).
 2. Disparar lote de mensajería preventiva a los [Y] casos en cola dentro de horario legal.
 3. Escalar [Z] casos a operadores humanos por objeción legal o monto alto.
 

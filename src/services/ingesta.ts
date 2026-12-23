@@ -1,4 +1,5 @@
 import { scoreShermanV2 } from '../lib/score';
+import { isValidClabe } from '../lib/clabe';
 import { logger } from '../lib/logger';
 import { normalizePhone } from '../lib/phone';
 import { formatMXNShort } from '../lib/money';
@@ -24,6 +25,17 @@ export interface IntakeResult {
   accepted: number;
   skipped: number;
   preview: IntakePreviewRow[];
+  rowsToReview: IntakeReviewRow[];
+  toReview: IntakeReviewRow[];
+  review: IntakeReviewRow[];
+  filasRevision: IntakeReviewRow[];
+}
+
+export interface IntakeReviewRow {
+  reason: string;
+  linea: number;
+  phone: string | null;
+  row: CsvRow;
 }
 
 export interface IntakeOptions {
@@ -58,14 +70,17 @@ export async function ingestRows(
       skipped++;
       continue;
     }
-    seen.set(phone, row);
+    const key = `${phone}|${(row.ref ?? '').trim()}`;
+    seen.set(key, row);
   }
 
   let accepted = 0;
   const preview: IntakePreviewRow[] = [];
+  const rowsToReview: IntakeReviewRow[] = [];
 
-  for (const [phone, row] of seen) {
+  for (const [key, row] of seen) {
     try {
+      const phone = key.split('|')[0] ?? '';
       const client = await findOrCreateClient(ctx, {
         name: row.nombre,
         phone,
@@ -74,24 +89,82 @@ export async function ingestRows(
         source,
       });
 
-      const dueDate = row.vencimiento ?? caseDate;
       const amountCents = row.montoCents;
 
+      if (row.clabe && !isValidClabe(row.clabe)) {
+        skipped++;
+        continue;
+      }
+
       const pending = await listPendingDebts(ctx, client.id);
-      const sameDebt = pending.find(
+      const rowFolio = row.ref?.trim() || null;
+
+      // Deuda duplicada / ambigua: sin folio y varias deudas abiertas -> revisión
+      if (!rowFolio && pending.length > 1) {
+        const reviewRow: IntakeReviewRow = {
+          reason: 'deuda_duplicada_sin_folio',
+          linea: row.linea,
+          phone: key.split('|')[0] ?? null,
+          row,
+        };
+        rowsToReview.push(reviewRow);
+        skipped++;
+        continue;
+      }
+
+      let targetDebt = null as (typeof pending)[number] | null;
+      if (rowFolio) {
+        targetDebt =
+          pending.find((debt) => debt.folio === rowFolio) ??
+          pending.find((debt) => debt.description === `Ref ${rowFolio}`) ??
+          null;
+      } else if (pending.length === 1) {
+        targetDebt = pending[0] ?? null;
+      }
+
+      const dueDate = row.vencimiento ?? targetDebt?.due_date ?? caseDate;
+
+      if (targetDebt) {
+        // Actualizar deuda existente (conserva vencimiento si el CSV no trae)
+        const newAmount = amountCents;
+        const newDue = row.vencimiento ?? targetDebt.due_date;
+        if (targetDebt.amount_cents !== newAmount || targetDebt.due_date !== newDue) {
+          await ctx.env.DB.prepare(
+            'UPDATE debts SET amount_cents = ?, due_date = ?, folio = COALESCE(folio, ?), updated_at = ? WHERE tenant_id = ? AND id = ?'
+          )
+            .bind(newAmount, newDue, rowFolio, nowIso(), ctx.tenantId, targetDebt.id)
+            .run();
+          await logEvent(ctx, 'deuda.actualizada', {
+            clientId: client.id,
+            payload: { debtId: targetDebt.id, amountCents: newAmount, dueDate: newDue, folio: rowFolio },
+          });
+        }
+      } else {
+        let folioExists = false;
+        if (rowFolio) {
+          const existingFolio = await ctx.env.DB.prepare(
+            'SELECT id FROM debts WHERE tenant_id = ? AND client_id = ? AND folio = ? LIMIT 1'
+          )
+            .bind(ctx.tenantId, client.id, rowFolio)
+            .first<{ id: string }>();
+          folioExists = !!existingFolio;
+        }
+        if (!folioExists && !pending.some((debt) => debt.amount_cents === amountCents && debt.due_date === dueDate)) {
+          await createDebt(ctx, {
+            tenantId: ctx.tenantId,
+            clientId: client.id,
+            amountCents,
+            dueDate,
+            description: row.ref ? `Ref ${row.ref}` : null,
+            source,
+            folio: rowFolio,
+          });
+        }
+      }
+
+      const sameDebt = targetDebt ?? pending.find(
         (debt) => debt.amount_cents === amountCents && debt.due_date === dueDate
       );
-
-      if (!sameDebt) {
-        await createDebt(ctx, {
-          tenantId: ctx.tenantId,
-          clientId: client.id,
-          amountCents,
-          dueDate,
-          description: row.ref ? `Ref ${row.ref}` : null,
-          source,
-        });
-      }
 
       const totalCents = pending
         .filter((debt) => !sameDebt || debt.id !== sameDebt.id)
@@ -99,17 +172,28 @@ export async function ingestRows(
 
       try {
         const existingContract = await getContractByClient(ctx, client.id);
+        const clabe = row.clabe ?? ctx.tenant.clabe_cobro ?? null;
+        const tasaPct = row.tasaPct ?? null;
         if (!existingContract) {
           const legal = configLegal(ctx);
           await upsertContract(ctx, {
             tenantId: ctx.tenantId,
             clientId: client.id,
             montoPactadoCents: totalCents,
-            tasaPct: 24,
-            clabe: '646180157000000004',
+            tasaPct,
+            clabe,
             nombreLegal: legal.nombreLegal || null,
             condusef: legal.condusef || null,
           });
+        } else if (
+          (clabe && existingContract.clabe !== clabe) ||
+          (tasaPct !== null && existingContract.tasa_pct !== tasaPct)
+        ) {
+          await ctx.env.DB.prepare(
+            'UPDATE contracts SET clabe = COALESCE(?, clabe), tasa_pct = COALESCE(?, tasa_pct), monto_pactado_cents = ?, updated_at = ? WHERE tenant_id = ? AND id = ?'
+          )
+            .bind(clabe, tasaPct, totalCents, nowIso(), ctx.tenantId, existingContract.id)
+            .run();
         }
       } catch {
         /* si la tabla contracts no está en un mock de prueba, no bloquea la ingesta */
@@ -148,7 +232,7 @@ export async function ingestRows(
     } catch (error) {
       skipped++;
       logger.error('Fila de ingesta falló', {
-        phone,
+        phone: key.split('|')[0] ?? '',
         error: error instanceof Error ? error.message : String(error),
       });
     }
@@ -166,5 +250,15 @@ export async function ingestRows(
 
   logger.info('Ingesta completada', { intakeId, total: rows.length, accepted, skipped });
 
-  return { intakeId, total: rows.length, accepted, skipped, preview };
+  return {
+    intakeId,
+    total: rows.length,
+    accepted,
+    skipped,
+    preview,
+    rowsToReview,
+    toReview: rowsToReview,
+    review: rowsToReview,
+    filasRevision: rowsToReview,
+  };
 }

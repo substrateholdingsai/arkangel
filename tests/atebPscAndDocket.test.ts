@@ -1,4 +1,4 @@
-﻿import { Hono } from 'hono';
+import { Hono } from 'hono';
 import { describe, expect, it } from 'vitest';
 import { nom151 } from '../src/routes/nom151';
 import { recordWormAuditEntry, verifyWormChain } from '../src/services/custodyWorm';

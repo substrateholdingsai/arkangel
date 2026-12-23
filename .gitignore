@@ -57,3 +57,6 @@ coverage
 # ── Turbo / caches ──
 .turbo
 .cache
+
+# Kilo local config
+.kilo/kilo.jsonc

@@ -11,6 +11,7 @@ import {
   type TelnyxCallConfig,
 } from '../channels/telnyxVoice';
 import { formatMXN, formatMXNShort } from '../lib/money';
+import { isValidClabe } from '../lib/clabe';
 import { maskPhone } from '../lib/phone';
 import { isWithinSendWindow, localHour } from '../lib/score';
 import { configLegal } from '../legal/config';
@@ -1314,9 +1315,9 @@ api.get('/tenant/settings', async (c) => {
       rate_limit_rpm: ctx.config.rateLimitRpm,
       agent_mode: ctx.config.agentMode,
       agent_auto_threshold_cents: ctx.config.agentAutoThresholdCents,
-      dry_run: ctx.config.dryRun,
-      recording: {
-        enabled: ctx.config.recording?.enabled ?? false,
+       dry_run: ctx.config.dryRun,
+       clabe_cobro: ctx.tenant.clabe_cobro ?? null,
+       recording: {
         announcement: ctx.config.recording?.announcement ?? '',
         retention_days: ctx.config.recording?.retentionDays ?? 0,
         consent_required: ctx.config.recording?.consentRequired ?? true,
@@ -1358,6 +1359,18 @@ api.put('/tenant/settings', async (c) => {
     typeof body.condusef_registro === 'string'
       ? body.condusef_registro.trim().slice(0, 80)
       : ctx.config.condusef;
+
+  let clabeCobro: string | null = ctx.tenant.clabe_cobro ?? null;
+  if (body.clabe_cobro !== undefined) {
+    const raw = typeof body.clabe_cobro === 'string' ? body.clabe_cobro.trim() : '';
+    if (raw === '') {
+      clabeCobro = null;
+    } else if (!isValidClabe(raw)) {
+      return c.json({ ok: false, error: 'clabe_invalida' }, 400);
+    } else {
+      clabeCobro = raw;
+    }
+  }
 
   const allowedPaymentDomains =
     typeof body.allowed_payment_domains === 'string'
@@ -1457,6 +1470,7 @@ api.put('/tenant/settings', async (c) => {
       recording_retention_days = ?,
       recording_consent_required = ?,
       recording_privacy_notice_url = ?,
+      clabe_cobro = ?,
       updated_at = datetime('now')
       WHERE id = ?`
   )
@@ -1477,8 +1491,9 @@ api.put('/tenant/settings', async (c) => {
       recordingAnnouncement,
       recordingRetentionDays,
       recordingConsentRequired,
-      recordingPrivacyNoticeUrl,
-      ctx.tenantId
+       recordingPrivacyNoticeUrl,
+       clabeCobro,
+       ctx.tenantId
     )
     .run();
 
@@ -1526,9 +1541,9 @@ api.put('/tenant/settings', async (c) => {
       rate_limit_rpm: rateLimitRpm,
       agent_mode: agentMode,
       agent_auto_threshold_cents: agentAutoThresholdCents,
-      dry_run: Boolean(dryRun),
-      recording: {
-        enabled: Boolean(recordingEnabled),
+       dry_run: Boolean(dryRun),
+       clabe_cobro: clabeCobro,
+       recording: {
         announcement: recordingAnnouncement,
         retention_days: recordingRetentionDays,
         consent_required: Boolean(recordingConsentRequired),

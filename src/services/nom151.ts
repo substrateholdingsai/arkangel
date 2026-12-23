@@ -534,10 +534,8 @@ export async function generateNom151PrintableDocument(
       'ARTÍCULO 89 BIS DEL CÓDIGO DE COMERCIO: No se negarán efectos jurídicos, validez o fuerza obligatoria a cualquier tipo de información por la sola razón de que esté contenida en un Mensaje de Datos.',
       'ARTÍCULO 90 DEL CÓDIGO DE COMERCIO: Se presumirá que un Mensaje de Datos proviene del Emisor si ha sido aplicado un procedimiento de identificación o verificación acordado.',
       'ARTÍCULO 1298-A DEL CÓDIGO DE COMERCIO: Se reconoce como prueba plena la información generada o comunicada que conste en medios electrónicos y cuente con constancia de conservación emitida por Prestador de Servicios de Certificación acreditado.',
-      'ARTÍCULO 49 DEL CÓDIGO DE COMERCIO: Obligación de custodia y conservación inalterable de mensajes de datos y registros mercantiles por un plazo mínimo de 10 años (Arquitectura WORM).',
-      'ARTÍCULOS 29-A Y 69-B DEL CÓDIGO FISCAL DE LA FEDERACIÓN: Sustento documental de la materialidad, existencia real y fecha cierta de las operaciones y gestiones mercantiles.',
-      'ARTÍCULO 27 FRACCIÓN XV DE LA LEY DEL IMPUESTO SOBRE LA RENTA: Comprobación de gestiones fehacientes e imposibilidad práctica de cobro para deducibilidad de cuentas incobrables.',
-      'NORMA OFICIAL MEXICANA NOM-151-SCFI-2016: Requisitos que deben observar los mensajes de datos para su conservación y digitalización de documentos, garantizando integridad, fecha y autoría inalterable.',
+       'ARTÍCULO 49 DEL CÓDIGO DE COMERCIO: Obligación de custodia y conservación inalterable de mensajes de datos y registros mercantiles por un plazo mínimo de 10 años (Arquitectura WORM).',
+       'NORMA OFICIAL MEXICANA NOM-151-SCFI-2016: Requisitos que deben observar los mensajes de datos para su conservación y digitalización de documentos, garantizando integridad, fecha y autoría inalterable.',
       'ARTÍCULO 112 BIS DE LA LEY FEDERAL DE PROTECCIÓN AL CONSUMIDOR: Notificación fidedigna de saldo y términos de liquidación con pleno respeto a los derechos del deudor.',
     ],
   };

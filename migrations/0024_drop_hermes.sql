@@ -1,1 +1,1 @@
-﻿DROP TABLE IF EXISTS hermes_forensic_jobs;
+DROP TABLE IF EXISTS hermes_forensic_jobs;

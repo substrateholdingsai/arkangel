@@ -52,6 +52,7 @@ class FakePaymentD1 {
     },
   ];
   events: Array<{ type: string; payload: string }> = [];
+  payments: Array<{ id: string; tenant_id: string; tracking_key: string | null }> = [];
   messages: unknown[] = [];
 
   prepare = (sql: string) => {
@@ -71,6 +72,9 @@ class FakePaymentD1 {
     if (sql.includes("FROM events WHERE tenant_id = ? AND type = 'pago.conciliado'")) {
       const needle = String(args[1]).replace(/%/g, '');
       return this.events.find((e) => e.payload.includes(needle)) ? { id: 'evt_dup' } : null;
+    }
+    if (sql.includes('FROM payments WHERE tenant_id = ? AND tracking_key = ?')) {
+      return this.payments.find((p) => p.tenant_id === args[0] && p.tracking_key === args[1]) ?? null;
     }
     if (sql.includes('FROM contracts WHERE tenant_id = ? AND clabe = ?')) {
       return this.contracts.find((c) => c.tenant_id === args[0] && c.clabe === args[1]) ?? null;
@@ -106,6 +110,9 @@ class FakePaymentD1 {
       for (const p of this.promises) {
         if (p.client_id === args[1]) p.status = 'fulfilled';
       }
+    }
+    if (sql.startsWith('INSERT INTO payments')) {
+      this.payments.push({ id: String(args[0]), tenant_id: String(args[1]), tracking_key: args[6] as string | null });
     }
     if (sql.startsWith('INSERT INTO events')) {
       this.events.push({ type: String(args[2]), payload: String(args[5] ?? '') });

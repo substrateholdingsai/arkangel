@@ -336,8 +336,10 @@ export async function askCopilot(
   }
 
   const finalReply =
-    aiReply ||
-    buildFallbackReply(input.message, {
+    !legal.nombreLegal || !legal.condusef
+      ? 'Falta configurar la razón social o el registro.'
+      : aiReply ||
+        buildFallbackReply(input.message, {
       razonSocial: legal.nombreLegal,
       condusef: legal.condusef,
       windowOpen,

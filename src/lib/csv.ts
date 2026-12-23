@@ -9,6 +9,8 @@ export interface CsvColumnMap {
   ref: number;
   rfc?: number;
   tieneEncabezado: boolean;
+  clabe?: number;
+  tasa?: number;
 }
 
 export interface CsvRow {
@@ -21,6 +23,8 @@ export interface CsvRow {
   ref: string | null;
   rfc?: string | null;
   linea: number;
+  clabe: string | null;
+  tasaPct: number | null;
 }
 
 const KEYWORDS = {
@@ -140,11 +144,13 @@ export function detectColumns(rows: string[][]): CsvColumnMap {
   const vencimiento = findColumn(headers, KEYWORDS.vencimiento);
   const rfc = findColumn(headers, ['rfc']);
   const ref = findColumn(headers, KEYWORDS.ref);
+  const clabe = findColumn(headers, ['clabe', 'cuenta']);
+  const tasa = findColumn(headers, ['tasa', 'interes', 'rate']);
 
   const tieneEncabezado = [nombre, telefono, monto].filter((i) => i >= 0).length >= 2;
 
   if (tieneEncabezado) {
-    return { nombre, telefono, email, monto, vencimiento, ref, rfc, tieneEncabezado: true };
+    return { nombre, telefono, email, monto, vencimiento, ref, rfc, tieneEncabezado: true, clabe, tasa };
   }
 
   return {
@@ -156,6 +162,8 @@ export function detectColumns(rows: string[][]): CsvColumnMap {
     ref: -1,
     rfc: -1,
     tieneEncabezado: false,
+    clabe: -1,
+    tasa: -1,
   };
 }
 
@@ -224,8 +232,10 @@ export function rowsToCollectionRows(rows: string[][]): CsvRow[] {
     const vencimientoRaw = cell(map.vencimiento);
     const refRaw = cell(map.ref);
     const rfcRaw = map.rfc !== undefined && map.rfc >= 0 ? cell(map.rfc) : '';
+    const clabeRaw = map.clabe !== undefined && map.clabe >= 0 ? cell(map.clabe) : '';
+    const tasaRaw = map.tasa !== undefined && map.tasa >= 0 ? cell(map.tasa) : '';
     const resolvedRfc =
-      rfcRaw || (refRaw && /^[A-Z&Ñ]{3,4}\d{6}[A-Z0-9]{3}$/i.test(refRaw) ? refRaw : null);
+      rfcRaw || (refRaw && /^[A-Z&Ã‘]{3,4}\d{6}[A-Z0-9]{3}$/i.test(refRaw) ? refRaw : null);
 
     const montoCents = parseAmountToCents(montoRaw);
     if (!nombre && !telefonoRaw && montoCents === null) return;
@@ -240,6 +250,8 @@ export function rowsToCollectionRows(rows: string[][]): CsvRow[] {
       ref: refRaw || null,
       rfc: resolvedRfc || null,
       linea: index + (map.tieneEncabezado ? 2 : 1),
+      clabe: clabeRaw || null,
+      tasaPct: tasaRaw ? Number(tasaRaw) || null : null,
     });
   });
 

@@ -910,12 +910,6 @@ export const api = {
       }
     ),
 
-  // Cuaderno Procesal Judicial & Materialidad Fiscal SAT
-  getCaseJudicialDocket: (caseId: string) =>
-    request<{ success: boolean; docket: JudicialDocketData }>(
-      `/api/v1/nom151/cases/${encodeURIComponent(caseId)}/docket`
-    ),
-
   getPscSettings: () =>
     request<{ success: boolean; settings: TenantPscSettings }>('/api/v1/nom151/psc/settings'),
 

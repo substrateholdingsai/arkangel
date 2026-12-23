@@ -12,6 +12,7 @@ interface DebtRow {
   status: Debt['status'];
   description: string | null;
   source: string | null;
+  folio: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -26,6 +27,7 @@ function toDebt(row: DebtRow): Debt {
     status: row.status,
     description: row.description,
     source: row.source,
+    folio: row.folio,
     created_at: row.created_at,
     updated_at: row.updated_at,
   };
@@ -38,6 +40,7 @@ export interface DebtInput {
   dueDate: string;
   description?: string | null;
   source?: string | null;
+  folio?: string | null;
 }
 
 export async function createDebt(ctx: TenantContext, input: DebtInput): Promise<Debt> {
@@ -45,8 +48,8 @@ export async function createDebt(ctx: TenantContext, input: DebtInput): Promise<
   const timestamp = nowIso();
 
   await ctx.env.DB.prepare(
-    `INSERT INTO debts (id, tenant_id, client_id, amount_cents, currency, due_date, status, description, source, created_at, updated_at)
-     VALUES (?, ?, ?, ?, 'MXN', ?, 'pending', ?, ?, ?, ?)`
+    `INSERT INTO debts (id, tenant_id, client_id, amount_cents, currency, due_date, status, description, source, folio, created_at, updated_at)
+     VALUES (?, ?, ?, ?, 'MXN', ?, 'pending', ?, ?, ?, ?, ?)`
   )
     .bind(
       id,
@@ -56,6 +59,7 @@ export async function createDebt(ctx: TenantContext, input: DebtInput): Promise<
       input.dueDate,
       input.description ?? null,
       input.source ?? null,
+      input.folio ?? null,
       timestamp,
       timestamp
     )
@@ -70,6 +74,7 @@ export async function createDebt(ctx: TenantContext, input: DebtInput): Promise<
     status: 'pending',
     description: input.description ?? null,
     source: input.source ?? null,
+    folio: input.folio ?? null,
     created_at: timestamp,
     updated_at: timestamp,
   };

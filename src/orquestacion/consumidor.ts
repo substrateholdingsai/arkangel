@@ -135,6 +135,14 @@ export async function processCase(
     return;
   }
 
+  const contratoClabe = (await getContractByClient(ctx, client.id))?.clabe || ctx.tenant?.clabe_cobro || null;
+  if (!contratoClabe) {
+    await updateCase(ctx, collectionCase.id, { status: 'human' });
+    await logEvent(ctx, 'cobranza.sin_clabe', { caseId: collectionCase.id, clientId: client.id });
+    tracer.endSpan(log, { skipped: true, reason: 'sin_clabe' });
+    return;
+  }
+
   const startHour = ctx.config.horaInicio;
   const endHour = ctx.config.horaFin;
   if (!isWithinSendWindow(new Date(), startHour, endHour, ctx.config.tz)) {

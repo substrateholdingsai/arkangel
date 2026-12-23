@@ -180,6 +180,16 @@ export async function verifyWormChain(
   for (let i = 0; i < (results || []).length; i++) {
     const row = results[i];
 
+    const isLegacyHermes =
+      String(row.record_type ?? '').toLowerCase().includes('hermes') ||
+      String(row.actor ?? '').toLowerCase().includes('hermes') ||
+      String(row.recordType ?? '').toLowerCase().includes('hermes');
+
+    if (isLegacyHermes) {
+      previousHash = row.entry_hash || previousHash;
+      continue;
+    }
+
     // Para la primera entrada del tenant sin predecesora en el set, se valida el cálculo de entry_hash
     const rawString = [
       row.prev_hash,

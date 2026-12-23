@@ -6,6 +6,7 @@
  */
 
 import { newId, nowIso } from './db';
+import { logEvent } from './eventos';
 import { logger } from '../lib/logger';
 import { recordPromise } from './promesas';
 import { getContractByClient } from './contratos';
@@ -426,7 +427,18 @@ export async function evaluateA2AOffer(
     return {
       accepted: false,
       status: 'rejected_below_floor',
-      reason: 'La negociación automatizada A2A no está habilitada para este despacho.',
+      reason: 'La negociaciÃ³n automatizada A2A no estÃ¡ habilitada para este despacho.',
+    };
+  }
+
+  const contract = await getContractByClient(ctx, caseRow.client_id);
+  const clabe = contract?.clabe || ctx.tenant?.clabe_cobro || null;
+  if (!clabe) {
+    await logEvent(ctx, 'cobranza.sin_clabe', { caseId: caseRow.id, clientId: caseRow.client_id });
+    return {
+      accepted: false,
+      status: 'rejected_below_floor',
+      reason: 'Sin CLABE configurada para el convenio.',
     };
   }
 
@@ -452,6 +464,13 @@ export async function evaluateA2AOffer(
         1,
         offer.agentId ?? 'external_agent'
       );
+      if (!agreement) {
+        return {
+          accepted: false,
+          status: 'rejected_below_floor',
+          reason: 'Sin CLABE configurada para el convenio.',
+        };
+      }
 
       return {
         accepted: true,
@@ -528,6 +547,13 @@ export async function evaluateA2AOffer(
       installments,
       offer.agentId ?? 'external_agent'
     );
+    if (!agreement) {
+      return {
+        accepted: false,
+        status: 'rejected_below_floor',
+        reason: 'Sin CLABE configurada para el convenio.',
+      };
+    }
 
     return {
       accepted: true,
@@ -568,7 +594,7 @@ async function createA2AAgreement(
   discountPct: number,
   installments: number,
   agentId: string
-): Promise<A2AAgreement> {
+ ): Promise<A2AAgreement | null> {
   const agreementId = newId('agr');
   const timestamp = nowIso();
 
@@ -576,9 +602,12 @@ async function createA2AAgreement(
   const expiresDate = new Date(Date.now() + 48 * 60 * 60 * 1000);
   const expiresAt = expiresDate.toISOString();
 
-  // Obtener la CLABE del contrato o una de respaldo
   const contract = await getContractByClient(ctx, caseRow.client_id);
-  const clabe = contract?.clabe || '646180123456789012';
+  const clabe = contract?.clabe || ctx.tenant?.clabe_cobro || null;
+  if (!clabe) {
+    await logEvent(ctx, 'cobranza.sin_clabe', { caseId: caseRow.id, clientId: caseRow.client_id });
+    return null;
+  }
 
   const oneClickUrl = `https://arkangel.arksystems.site/pay/${agreementId}`;
 
