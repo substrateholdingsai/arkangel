@@ -68,3 +68,21 @@ Informe de aceptaciÃ³n de la Orden 5 (dinero del deudor, cuaderno judicial, conf
 - Revisar y commit los cambios pendientes (ver `git status`).
 - Escribir `REPORTE_ORDEN5.md` si no existe (este documento).
 - Considerar endpoint dedicado `PATCH /clients/:id/dnd` para toggle de No Molestar desde la ficha (actualmente solo vÃ­a `resolve` con caso).
+
+## Orden 5e — No Molestar, promesas y datos para Claude
+
+- 2a: src/services/pagos.ts — UPDATE atómico con CASE y status paid al llegar a 0.
+- 2b: src/services/pagos.ts — saldo recalculado leyendo deudas abiertas después del batch.
+- 2c: src/services/pagos.ts — folio de deuda ya pagada ? ambiguous.
+- 2d: src/services/debtorPortal.ts — sin CLABE no hay carta convenio; finiquito con monto real.
+- 3a/b/c: src/routes/api.ts — return_ai 409 no_molestar_activo; quitar_no_molestar con legal:config y motivo; evento cumplimiento.no_molestar_retirado.
+- 4a: src/types/cobranza.ts, migrations/0023...sql — estados open/kept/broken/cancelled; pagos ya no escribe fulfilled.
+- 4b: src/services/pagos.ts — kept cuando pagos desde created_at suman lo prometido.
+- 4c: src/cron/manana.ts — recorre todos los tenants activos; reviewPromises antes de CSV/manual.
+- 4d: src/services/promesas.ts — broken/cancelled, deudas promised?pending, caso?human, evento promesa.rota.
+- 4e: src/services/promesas.ts, src/routes/api.ts, src/channels/telnyxVoice.ts — sin fecha cancelled a 3 días; fecha pasada/monto=0 ? human; voz posible_promesa.
+- 4g: src/services/metricas.ts — monto_cobrado_cents por paid_at en zona del tenant; dayBoundsUtc.
+- 5a: src/services/elegibilidad.ts, src/routes/mcp.ts — get_contact_eligibility con hora del tenant y motivos.
+- 5b: src/routes/mcp.ts — mensajes por client_id con texto y permisos; notas internas.
+- 5c: src/routes/mcp.ts, src/services/metricas.ts — default y límites por zona del tenant.
+- 5d: src/routes/mcp.ts — preview_message con datos reales del caso; sin caseId "evaluado solo por contenido".
