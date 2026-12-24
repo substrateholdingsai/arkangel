@@ -35,7 +35,8 @@ import {
   skillTexto,
   skillEntrada,
 } from '../mcp/skillOperador';
-import { nowIso } from '../services/db';
+import { nowIso, todayIso } from '../services/db';
+import { dayBoundsUtc } from '../services/db';
 import type { Env } from '../types/env';
 import type { AuthVars } from '../auth/middleware';
 import type { Scope } from '../auth/scopes';
@@ -434,7 +435,7 @@ mcp.post('/', async (c) => {
       if (toolName === 'get_daily_overview') {
         const denegado = await bloqueo('metrics:read');
         if (denegado) return denegado;
-        const fecha = String(args.fecha ?? new Date().toISOString().slice(0, 10));
+        const fecha = String(args.fecha ?? todayIso(ctx.config.tz));
         const { dailyMetrics } = await import('../services/metricas');
         const metrics = await dailyMetrics(ctx, fecha);
         await registrarLlamadaMCP(c.env, tenantId, principal, 'get_daily_overview', { fecha }, 'ok');
@@ -482,19 +483,29 @@ mcp.post('/', async (c) => {
           `SELECT * FROM clients WHERE tenant_id = ? AND id = ? LIMIT 1`
         ).bind(ctx.tenantId, caseRow.client_id).first();
         const messages = await ctx.env.DB.prepare(
-          `SELECT id, channel, direction, body, status, created_at FROM messages WHERE tenant_id = ? AND case_id = ? ORDER BY created_at DESC LIMIT 20`
-        ).bind(ctx.tenantId, caseId).all();
+          `SELECT id, channel, direction, body, status, created_at FROM messages WHERE tenant_id = ? AND client_id = ? ORDER BY created_at DESC LIMIT 20`
+        ).bind(ctx.tenantId, caseRow.client_id).all();
         const promises = await ctx.env.DB.prepare(
           `SELECT id, amount_cents, promised_date, status, confidence FROM promises WHERE tenant_id = ? AND case_id = ? ORDER BY created_at DESC LIMIT 10`
         ).bind(ctx.tenantId, caseId).all();
+        const notesRows = await ctx.env.DB.prepare(
+          `SELECT id, payload, created_at FROM events WHERE tenant_id = ? AND case_id = ? AND type = 'operador.nota_interna' ORDER BY created_at DESC LIMIT 20`
+        ).bind(ctx.tenantId, caseId).all();
         const full = hasScope(principal, 'clients:read');
+        const canReadMessages = hasScope(principal, 'messages:read');
         await registrarLlamadaMCP(c.env, tenantId, principal, 'get_case_workspace', { caseId, fullDatos: full }, 'ok');
         return jsonRpcResult(id, {
           content: [{ type: 'text', text: JSON.stringify({
             caso: { id: caseRow.id, caseDate: caseRow.case_date, amountCents: caseRow.amount_cents, status: caseRow.status, score: caseRow.score },
             cliente: enmascararCliente(clientRow, full),
-            mensajes: (messages.results ?? []).map((m: any) => ({ id: m.id, canal: m.channel, direccion: m.direction, estado: m.status, fecha: m.created_at })),
+            mensajes: (messages.results ?? []).map((m: any) => ({ id: m.id, canal: m.channel, direccion: m.direction, estado: m.status, fecha: m.created_at, texto: canReadMessages ? m.body : null })),
             promesas: (promises.results ?? []).map((p: any) => ({ id: p.id, montoCents: p.amount_cents, fechaPrometida: p.promised_date, estado: p.status })),
+            notas: (notesRows.results ?? []).map((r: any) => {
+              let parsed: any = {};
+              try { parsed = r.payload ? JSON.parse(r.payload) : {}; } catch { parsed = {}; }
+              return { id: r.id, nota: parsed.note ?? '', actor: parsed.actor ?? 'operador', created_at: r.created_at };
+            }),
+            permisosFaltantes: canReadMessages ? [] : ['messages:read'],
           }, null, 2)}]}, 200);
       }
 
@@ -503,49 +514,24 @@ mcp.post('/', async (c) => {
         if (denegado) return denegado;
         const caseId = String(args.caseId ?? '');
         if (!caseId) return jsonRpcResponse(id, { error: { code: -32602, message: 'caseId requerido' } }, 400);
-        const caseRow = await ctx.env.DB.prepare(
-          `SELECT * FROM cases WHERE tenant_id = ? AND id = ? LIMIT 1`
-        ).bind(ctx.tenantId, caseId).first();
-        if (!caseRow) return jsonRpcResponse(id, { error: { code: -32604, message: 'Caso no encontrado' } }, 404);
-        const clientRow = await ctx.env.DB.prepare(
-          `SELECT * FROM clients WHERE tenant_id = ? AND id = ? LIMIT 1`
-        ).bind(ctx.tenantId, caseRow.client_id).first();
-        if (!clientRow) return jsonRpcResponse(id, { error: { code: -32604, message: 'Cliente no encontrado' } }, 404);
-        const contactos24h = await ctx.env.DB.prepare(
-          `SELECT COUNT(*) AS total FROM messages WHERE tenant_id = ? AND client_id = ? AND direction = 'outbound' AND created_at > datetime('now', '-24 hours')`
-        ).bind(ctx.tenantId, caseRow.client_id).first();
-        const config = configLegal(ctx);
-        const ahora = new Date();
-        const enHorario = ahora.getHours() >= config.horaInicio && ahora.getHours() < config.horaFin;
-        const resultadoMotor = evaluarMensaje({
-          ahora,
-          canal: 'whatsapp',
-          mensaje: 'consulta de elegibilidad de contacto (dry-run)',
-          perfil: 'cobranza',
-          nombreLegal: config.nombreLegal,
-          condusef: config.condusef,
-          clienteId: clientRow.id,
-          clienteNombre: clientRow.name ?? '',
-          telefono: clientRow.phone ?? null,
-          email: clientRow.email ?? null,
-          montoCents: caseRow.amount_cents,
-          fechaVencimiento: null,
-          contactos24h: Number(contactos24h?.total ?? 0),
-          logsReales: 0,
-          logsCrm: 0,
-          dominiosPermitidos: config.dominiosPermitidos,
-          maxContactos24h: config.maxContactos24h,
-          ventanaContacto: { inicio: config.horaInicio, fin: config.horaFin },
-          toleranciaCents: config.montoToleranciaCents,
-          esRespuesta: true,
-        });
-        const elegible = resultadoMotor.permitido && resultadoMotor.violaciones.filter((v) => v.accion === 'BLOCK').length === 0;
-        const motivos = resultadoMotor.violaciones.map((v) => `${v.reglaId}: ${v.detalle}`).slice(0, 5);
+        const canal = args.canal ? String(args.canal) : 'whatsapp';
+        const { contactEligibility } = await import('../services/elegibilidad');
+        let eleg = null as any;
+        try {
+          eleg = await contactEligibility(ctx, caseId, { canal, ahora: new Date() });
+        } catch (e: any) {
+          return jsonRpcResponse(id, { error: { code: -32604, message: e?.message || 'No encontrado' } }, 404);
+        }
         const payload = {
-          caseId, clienteId: clientRow.id,
-          optInWhatsapp: clientRow.whatsapp_opt_in, doNotDisturb: clientRow.do_not_disturb,
-          contactos24h: Number(contactos24h?.total ?? 0), maxContactos24h: config.maxContactos24h,
-          enHorario, elegible, motivos,
+          caseId,
+          canal,
+          enHorario: eleg.enHorario,
+          elegible: eleg.elegible,
+          motivos: eleg.motivos,
+          contactos24h: eleg.contactos24h,
+          maxContactos24h: eleg.maxContactos24h,
+          doNotDisturb: eleg.doNotDisturb,
+          esRespuesta: false,
         };
         await registrarLlamadaMCP(c.env, tenantId, principal, 'get_contact_eligibility', { caseId, fullDatos: hasScope(principal, 'clients:read') }, 'ok');
         return jsonRpcResult(id, { content: [{ type: 'text', text: JSON.stringify(payload, null, 2) }] }, 200);
@@ -586,10 +572,11 @@ mcp.post('/', async (c) => {
       if (toolName === 'audit_day') {
         const denegado = await bloqueo('legal:read');
         if (denegado) return denegado;
-        const fecha = String(args.fecha ?? new Date().toISOString().slice(0, 10));
+        const fecha = String(args.fecha ?? todayIso(ctx.config.tz));
+        const { start, end } = dayBoundsUtc(ctx.config.tz, fecha);
         const events = await ctx.env.DB.prepare(
-          `SELECT id, type, case_id, client_id, payload, created_at FROM events WHERE tenant_id = ? AND created_at LIKE ? ORDER BY created_at DESC LIMIT 100`
-        ).bind(ctx.tenantId, `${fecha}%`).all();
+          `SELECT id, type, case_id, client_id, payload, created_at FROM events WHERE tenant_id = ? AND created_at >= ? AND created_at < ? ORDER BY created_at DESC LIMIT 100`
+        ).bind(ctx.tenantId, start, end).all();
         await registrarLlamadaMCP(c.env, tenantId, principal, 'audit_day', { fecha }, 'ok');
         return jsonRpcResult(id, {
           content: [{ type: 'text', text: JSON.stringify({ fecha, total: (events.results ?? []).length, eventos: events.results ?? [] }, null, 2)}]}, 200);
@@ -601,9 +588,47 @@ mcp.post('/', async (c) => {
         const mensaje = typeof args.mensaje === 'string' ? args.mensaje : '';
         const canal = args.canal ?? 'whatsapp';
         const esRespuesta = Boolean(args.esRespuesta);
+        const caseIdArg = args.caseId ? String(args.caseId) : '';
         if (!mensaje) return jsonRpcResponse(id, { error: { code: -32602, message: 'mensaje requerido' } }, 400);
         const config = configLegal(ctx);
         const ahora = new Date();
+
+        let clienteId = caseIdArg || '';
+        let clienteNombre = '';
+        let telefono: string | null = null;
+        let email: string | null = null;
+        let montoCents = 0;
+        let fechaVencimiento: string | null = null;
+        let contactos24h = 0;
+        let contrato: any = null;
+        if (caseIdArg) {
+          const caseRow = await ctx.env.DB.prepare(
+            `SELECT * FROM cases WHERE tenant_id = ? AND id = ? LIMIT 1`
+          ).bind(ctx.tenantId, caseIdArg).first();
+          if (caseRow) {
+            const clientRow = await ctx.env.DB.prepare(
+              `SELECT * FROM clients WHERE tenant_id = ? AND id = ? LIMIT 1`
+            ).bind(ctx.tenantId, caseRow.client_id).first();
+            const contractRow = await ctx.env.DB.prepare(
+              `SELECT * FROM contracts WHERE tenant_id = ? AND client_id = ? ORDER BY updated_at DESC LIMIT 1`
+            ).bind(ctx.tenantId, caseRow.client_id).first();
+            const debts = await ctx.env.DB.prepare(
+              `SELECT due_date FROM debts WHERE tenant_id = ? AND client_id = ? AND status IN ('pending','promised') ORDER BY due_date ASC LIMIT 1`
+            ).bind(ctx.tenantId, caseRow.client_id).first();
+            const c24 = await ctx.env.DB.prepare(
+              `SELECT COUNT(*) AS total FROM messages WHERE tenant_id = ? AND client_id = ? AND direction = 'outbound' AND created_at > datetime('now', '-24 hours')`
+            ).bind(ctx.tenantId, caseRow.client_id).first();
+            clienteId = clientRow?.id ?? caseIdArg;
+            clienteNombre = clientRow?.name ?? '';
+            telefono = clientRow?.phone ?? null;
+            email = clientRow?.email ?? null;
+            montoCents = caseRow.amount_cents ?? 0;
+            fechaVencimiento = debts?.due_date ?? null;
+            contactos24h = Number(c24?.total ?? 0);
+            contrato = contractRow ?? null;
+          }
+        }
+
         const resultadoMotor = evaluarMensaje({
           ahora,
           canal: canal as 'whatsapp' | 'sms' | 'email' | 'voz',
@@ -611,13 +636,14 @@ mcp.post('/', async (c) => {
           perfil: 'cobranza',
           nombreLegal: config.nombreLegal,
           condusef: config.condusef,
-          clienteId: String(args.caseId ?? ''),
-          clienteNombre: '',
-          telefono: null,
-          email: null,
-          montoCents: 0,
-          fechaVencimiento: null,
-          contactos24h: 0,
+          clienteId,
+          clienteNombre,
+          telefono,
+          email,
+          montoCents,
+          contrato,
+          fechaVencimiento,
+          contactos24h,
           logsReales: 0,
           logsCrm: 0,
           dominiosPermitidos: config.dominiosPermitidos,
@@ -642,6 +668,7 @@ mcp.post('/', async (c) => {
           bloqueadoPor: resultadoMotor.bloqueadoPor,
           requiereHumano: resultadoMotor.requiereHumano,
           enviado: false,
+          ...(caseIdArg ? {} : { alcance: 'evaluado solo por contenido' }),
         };
         await registrarLlamadaMCP(c.env, tenantId, principal, 'preview_message', { canal, esRespuesta, mensajeLargo: mensaje.length }, 'ok');
         return jsonRpcResult(id, { content: [{ type: 'text', text: JSON.stringify(resultado, null, 2) }] }, 200);
@@ -659,3 +686,5 @@ mcp.post('/', async (c) => {
 });
 
 export type { PrincipalResuelto };
+
+

@@ -61,6 +61,7 @@ export interface Tenant {
   updated_at: string;
   /** CLABE de cobro del tenant (respaldo cuando el contrato no tiene CLABE). */
   clabe_cobro?: string | null;
+  promesa_gracia_dias?: number | null;
 
   // ── Gobernanza LFPDPPP de grabación de audio (Voice AI) ──
   /** 1 = grabación estéreo dual-channel habilitada (opt-in). */

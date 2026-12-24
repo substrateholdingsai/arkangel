@@ -72,6 +72,7 @@ import {
 } from '../tenancy/repository';
 import { reEncryptCredentials } from '../../scripts/re-encrypt-credentials';
 import { exigeTenant } from '../auth/guards';
+import { hasScope } from '../auth/principal';
 import { exigePrincipalConScope } from './guard';
 import { tenantContextDeRequest } from './tenant';
 
@@ -581,6 +582,16 @@ api.post('/cases/:id/resolve', async (c) => {
         ? payload.promised_date.trim()
         : todayIso(ctx.config.tz);
 
+    if (promisedAmount <= 0 || promisedDate < todayIso(ctx.config.tz)) {
+      await updateCase(ctx, item.id, { status: 'human' });
+      await logEvent(ctx, 'operador.promesa_invalida', {
+        caseId: item.id,
+        clientId: item.client_id,
+        payload: { actor: guardia.principal.actorId, promisedAmount, promisedDate },
+      });
+      return c.json({ ok: true, status: 'human' });
+    }
+
     await recordPromise(ctx, {
       tenantId: ctx.tenantId,
       caseId: item.id,
@@ -616,7 +627,10 @@ api.post('/cases/:id/resolve', async (c) => {
   }
 
   if (action === 'return_ai') {
-    await markDoNotDisturb(ctx, item.client_id, false);
+    const client = await getClient(ctx, item.client_id);
+    if (client?.do_not_disturb) {
+      return c.json({ error: 'no_molestar_activo' }, 409);
+    }
     await updateCase(ctx, item.id, { status: 'sent' });
     await logEvent(ctx, 'operador.devuelto_ia', {
       caseId: item.id,
@@ -624,6 +638,23 @@ api.post('/cases/:id/resolve', async (c) => {
       payload: { actor: guardia.principal.actorId },
     });
     return c.json({ ok: true, status: 'sent' });
+  }
+
+  if (action === 'quitar_no_molestar') {
+    if (!hasScope(guardia.principal, 'legal:config')) {
+      return c.json({ error: 'alcance_insuficiente' }, 403);
+    }
+    const motivo = typeof payload.motivo === 'string' ? payload.motivo.trim() : '';
+    if (!motivo) {
+      return c.json({ error: 'motivo_requerido' }, 400);
+    }
+    await markDoNotDisturb(ctx, item.client_id, false);
+    await logEvent(ctx, 'cumplimiento.no_molestar_retirado', {
+      caseId: item.id,
+      clientId: item.client_id,
+      payload: { motivo, actor: guardia.principal.actorId },
+    });
+    return c.json({ ok: true, status: item.status, do_not_disturb: false });
   }
 
   if (action === 'dnd') {

@@ -131,6 +131,7 @@ export function tenantDeEntorno(env: Env): Tenant {
     dry_run: config.dryRun ? 1 : 0,
     cron_auto_fire: config.cronAutoFire ? 1 : 0,
     is_default: 1,
+    promesa_gracia_dias: 1,
     created_at: new Date().toISOString(),
     updated_at: new Date().toISOString(),
   };
@@ -447,3 +448,4 @@ export async function resolveTenantIdForInbound(
   });
   return undefined;
 }
+

@@ -81,3 +81,5 @@ WHERE id IN (
 
 -- Índice único después de llenar folio
 CREATE UNIQUE INDEX IF NOT EXISTS idx_debts_tenant_client_folio ON debts(tenant_id, client_id, folio) WHERE folio IS NOT NULL;
+-- Convertir promesas fulfilled (legacy) a kept
+UPDATE promises SET status = 'kept' WHERE status = 'fulfilled';

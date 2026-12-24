@@ -1,8 +1,11 @@
 import type { DailyMetrics } from '../types/cobranza';
 import type { TenantContext } from '../tenancy/types';
 import { countPromisesByDay } from './promesas';
+import { dayBoundsUtc } from './db';
 
 export async function dailyMetrics(ctx: TenantContext, date: string): Promise<DailyMetrics> {
+  const tz = ctx.config?.tz ?? 'America/Mexico_City';
+  const { start, end } = dayBoundsUtc(tz, date);
   const totalRow = await ctx.env.DB.prepare(
     'SELECT COUNT(*) AS total FROM cases WHERE tenant_id = ? AND case_date = ?'
   )
@@ -10,21 +13,21 @@ export async function dailyMetrics(ctx: TenantContext, date: string): Promise<Da
     .first<{ total: number }>();
 
   const outboundRow = await ctx.env.DB.prepare(
-    `SELECT COUNT(*) AS total FROM messages WHERE tenant_id = ? AND direction = 'outbound' AND created_at LIKE ?`
+    `SELECT COUNT(*) AS total FROM messages WHERE tenant_id = ? AND direction = 'outbound' AND created_at >= ? AND created_at < ?`
   )
-    .bind(ctx.tenantId, `${date}%`)
+    .bind(ctx.tenantId, start, end)
     .first<{ total: number }>();
 
   const inboundRow = await ctx.env.DB.prepare(
-    `SELECT COUNT(*) AS total FROM messages WHERE tenant_id = ? AND direction = 'inbound' AND created_at LIKE ?`
+    `SELECT COUNT(*) AS total FROM messages WHERE tenant_id = ? AND direction = 'inbound' AND created_at >= ? AND created_at < ?`
   )
-    .bind(ctx.tenantId, `${date}%`)
+    .bind(ctx.tenantId, start, end)
     .first<{ total: number }>();
 
   const collectedRow = await ctx.env.DB.prepare(
-    `SELECT COALESCE(SUM(amount_cents), 0) AS total FROM promises WHERE tenant_id = ? AND status = 'kept' AND created_at LIKE ?`
+    `SELECT COALESCE(SUM(amount_cents), 0) AS total FROM payments WHERE tenant_id = ? AND paid_at >= ? AND paid_at < ?`
   )
-    .bind(ctx.tenantId, `${date}%`)
+    .bind(ctx.tenantId, start, end)
     .first<{ total: number }>();
 
   const promises = await countPromisesByDay(ctx, date);
@@ -49,9 +52,9 @@ export async function dailyMetrics(ctx: TenantContext, date: string): Promise<Da
     `SELECT type, payload FROM events 
      WHERE tenant_id = ? 
        AND type IN ('telnyx.conversation_ended', 'telnyx.call_hangup', 'operador.llamada_completada') 
-       AND created_at LIKE ?`
+       AND created_at >= ? AND created_at < ?`
   )
-    .bind(ctx.tenantId, `${date}%`)
+    .bind(ctx.tenantId, start, end)
     .all<{ type: string; payload: string | null }>();
 
   const seenCallIds = new Set<string>();
@@ -92,11 +95,11 @@ export async function dailyMetrics(ctx: TenantContext, date: string): Promise<Da
          SELECT DISTINCT case_id FROM events 
          WHERE tenant_id = ? 
            AND type IN ('telnyx.conversation_ended', 'telnyx.conversation_insights', 'telnyx.recording_saved')
-           AND created_at LIKE ?
+           AND created_at >= ? AND created_at < ?
        )))
-       AND created_at LIKE ?`
+       AND created_at >= ? AND created_at < ?`
   )
-    .bind(ctx.tenantId, ctx.tenantId, `${date}%`, `${date}%`)
+    .bind(ctx.tenantId, ctx.tenantId, start, end, start, end)
     .first<{ total: number }>();
 
   const minutos_voz_hoy = Math.round((totalCallSeconds / 60) * 10) / 10;

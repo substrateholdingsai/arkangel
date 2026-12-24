@@ -461,7 +461,7 @@ describe('Drawer del Operador y Softphone (/api/v1/cases/:id/*)', () => {
         headers: AUTH_HEADERS,
         body: JSON.stringify({
           action: 'promise',
-          promised_date: '2026-10-25',
+          promised_date: '2026-12-31',
           promised_amount_cents: 150000,
         }),
       },

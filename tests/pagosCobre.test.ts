@@ -226,7 +226,7 @@ describe('Motor de Conciliación Canónico y Cobre SPEI', () => {
     expect(first.fullyPaid).toBe(true);
     expect(db.debts[0]?.status).toBe('paid');
     expect(db.cases[0]?.status).toBe('paid');
-    expect(db.promises[0]?.status).toBe('fulfilled');
+    expect(db.promises[0]?.status).toBe('kept');
 
     // Reintento del mismo webhook SPEI devuelve duplicate
     const second = await reconcilePayment(ctx, {

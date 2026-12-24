@@ -5,6 +5,8 @@ import { logEvent } from '../services/eventos';
 import { todayIso } from '../services/db';
 import { dispararHoy } from '../orquestacion/disparador';
 import { resolveTenantContext } from '../tenancy/context';
+import { listTenants } from '../tenancy/repository';
+import { reviewPromises } from '../services/promesas';
 
 /**
  * Cron de las 6:00 AM. Es la red de seguridad del flujo neandertal:
@@ -20,33 +22,52 @@ export async function handleScheduled(
   const traceCtx = parentTraceCtx ?? { traceId: '', spanId: '', sampled: true };
   const { log } = tracer.startSpan(traceCtx, 'handleScheduled');
 
-  const ctx = await resolveTenantContext(env);
-  const date = todayIso(ctx.config.tz);
-  log.info('Cron 6AM ejecutado', {
-    date,
-    scheduledTime: scheduledTime.toISOString(),
-    tenantId: ctx.tenantId,
-    traceId: traceCtx.traceId,
-  });
+  const tenants = await listTenants(env);
+  for (const tenant of tenants) {
+    try {
+      const ctx = await resolveTenantContext(env, { tenantId: tenant.id });
+      const date = todayIso(ctx.config.tz);
+      await reviewPromises(ctx, scheduledTime);
 
-  const metrics = await dailyMetrics(ctx, date);
+      log.info('Cron 6AM ejecutado', {
+        date,
+        scheduledTime: scheduledTime.toISOString(),
+        tenantId: ctx.tenantId,
+        traceId: traceCtx.traceId,
+      });
 
-  if (!metrics.csv_received_at) {
-    await logEvent(ctx, 'cron.csv_ausente', { payload: { date } });
-    log.warn('No hay CSV recibido para hoy', { date });
-    tracer.endSpan(log, { csv_ausente: true });
-    return;
+      const metrics = await dailyMetrics(ctx, date);
+
+      if (!metrics.csv_received_at) {
+        await logEvent(ctx, 'cron.csv_ausente', { payload: { date } });
+        log.warn('No hay CSV recibido para hoy', { date });
+        continue;
+      }
+
+      if (!ctx.config.cronAutoFire) {
+        await logEvent(ctx, 'cron.requiere_disparo_manual', {
+          payload: { date, casos: metrics.total },
+        });
+        continue;
+      }
+
+      const result = await dispararHoy(ctx, date);
+      await logEvent(ctx, 'cron.disparo_automatico', { payload: { date, ...result } });
+    } catch (error) {
+      log.error('Fallo procesando tenant en cron', {
+        tenantId: tenant.id,
+        motivo: error instanceof Error ? error.message : String(error),
+      });
+      try {
+        const ctx = await resolveTenantContext(env, { tenantId: tenant.id });
+        await logEvent(ctx, 'cron.error_tenant', {
+          payload: { motivo: error instanceof Error ? error.message : String(error) },
+        });
+      } catch {
+        /* ignore */
+      }
+    }
   }
 
-  if (!ctx.config.cronAutoFire) {
-    await logEvent(ctx, 'cron.requiere_disparo_manual', {
-      payload: { date, casos: metrics.total },
-    });
-    tracer.endSpan(log, { manual_trigger_required: true });
-    return;
-  }
-
-  const result = await dispararHoy(ctx, date);
-  await logEvent(ctx, 'cron.disparo_automatico', { payload: { date, ...result } });
-  tracer.endSpan(log, { ok: true, queued: result.queued });
+  tracer.endSpan(log, { ok: true });
 }

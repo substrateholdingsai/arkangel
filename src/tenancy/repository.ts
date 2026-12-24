@@ -109,6 +109,7 @@ function mapTenant(row: TenantRow): Tenant {
     updated_at: row.updated_at,
     ...mapJerarquia(row),
     clabe_cobro: row.clabe_cobro ?? null,
+    promesa_gracia_dias: row.promesa_gracia_dias ?? 1,
   };
 }
 

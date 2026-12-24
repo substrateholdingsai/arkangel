@@ -207,7 +207,7 @@ export async function getDebtorPortalData(
       agreement.original_amount_cents - agreement.agreed_amount_cents
     );
 
-    const financials: DebtorPortalFinancials = verified && !!clabe
+    const financials: DebtorPortalFinancials = verified && (!!clabe || isPaid)
       ? {
           originalAmountCents: agreement.original_amount_cents,
           originalAmountFormatted: formatMXN(agreement.original_amount_cents),
@@ -324,7 +324,7 @@ export async function getDebtorPortalData(
 
   const discountAmountCents = Math.max(0, originalAmountCents - payableAmountCents);
 
-  const financials: DebtorPortalFinancials = verified && !!clabe
+    const financials: DebtorPortalFinancials = verified && (!!clabe || isPaid)
     ? {
         originalAmountCents,
         originalAmountFormatted: formatMXN(originalAmountCents),
@@ -546,6 +546,7 @@ export async function getDebtorLegalDocument(
   if (!portalData) return null;
 
   const isFiniquito = portalData.status === 'fulfilled';
+  if (!isFiniquito && !portalData.creditor.clabe) return null;
   const fecha = new Date().toLocaleDateString('es-MX', {
     year: 'numeric',
     month: 'long',

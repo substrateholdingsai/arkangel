@@ -8,7 +8,7 @@ import { findClientByContact, findOpenCase } from '../services/clientes';
 import { logEvent } from '../services/eventos';
 import { recordMessage } from '../services/mensajes';
 import { registrarViolaciones } from '../services/legalAudit';
-import { recordPromise } from '../services/promesas';
+
 import { updateCase } from '../services/casos';
 import { configLegal } from '../legal/config';
 import { evaluarMensaje } from '../legal/motor';
@@ -1143,16 +1143,12 @@ export async function processTelnyxVoiceEvent(
           lowerSummary.includes('pagará') ||
           lowerSummary.includes('compromiso')
         ) {
-          await recordPromise(ctx, {
-            tenantId: ctx.tenantId,
+          await logEvent(ctx, 'voz.posible_promesa', {
             caseId,
-            clientId: clientId ?? `cli_${caseId}`,
-            amountCents: 0,
-            promisedDate: new Date(Date.now() + 3 * 24 * 3600 * 1000).toISOString().slice(0, 10),
-            confidence: 0.9,
-            source: 'voice_ai',
+            clientId,
+            payload: { summary: summaryText },
           });
-          await updateCase(ctx, caseId, { status: 'promised' });
+          await updateCase(ctx, caseId, { status: 'human' });
         }
 
         if (

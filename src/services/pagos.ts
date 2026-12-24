@@ -232,6 +232,32 @@ export async function reconcilePayment(
       ? (pendingDebts.find((d) => d.folio === cleanRef || d.id === cleanRef) ?? null)
       : null;
 
+  // Un pago con el folio de una deuda ya pagada no se aplica a otra deuda
+  if (cleanRef && !targetDebtByFolio && pendingDebts.length > 0) {
+    const paidDebt = await ctx.env.DB.prepare(
+      'SELECT id FROM debts WHERE tenant_id = ? AND folio = ? AND status = ? LIMIT 1'
+    )
+      .bind(ctx.tenantId, cleanRef, 'paid')
+      .first<{ id: string }>();
+    if (paidDebt) {
+      await logEvent(ctx, 'pago.ambiguo', {
+        clientId,
+        payload: { amountCents, trackingKey, reason: 'folio_ya_pagado' },
+      });
+      return {
+        status: 'ambiguous',
+        clientId,
+        clientName,
+        caseId: null,
+        matchedBy,
+        appliedCents: 0,
+        remainingCents: pendingDebts.reduce((s, d) => s + d.amount_cents, 0),
+        fullyPaid: false,
+        trackingKey,
+      };
+    }
+  }
+
   // 1i: referencia que no coincide con caso ni folio se trata como si no viniera;
   // varias deudas abiertas sin referencia decisiva -> ambiguous
   if (!targetDebtByFolio && pendingDebts.length > 1 && !refResolved) {
@@ -258,7 +284,6 @@ export async function reconcilePayment(
   const ordered = (targetDebtByFolio ? [targetDebtByFolio] : []).concat(
     pendingDebts.filter((d) => d.id !== (targetDebtByFolio?.id ?? null))
   );
-  const totalDebtBefore = pendingDebts.reduce((s, d) => s + d.amount_cents, 0);
 
   // 4. Aplicar pago: fila payments + abono en el mismo batch
   const payId = newId('pay');
@@ -283,25 +308,19 @@ export async function reconcilePayment(
   let remainingPayment = amountCents;
   for (const debt of ordered) {
     if (remainingPayment <= 0) break;
-    if (remainingPayment >= debt.amount_cents) {
-      remainingPayment -= debt.amount_cents;
-      statements.push(
-        ctx.env.DB.prepare(
-          `UPDATE debts SET status = ?, updated_at = ? WHERE tenant_id = ? AND id = ?`
-        ).bind('paid', nowIso(), ctx.tenantId, debt.id)
-      );
-    } else {
-      statements.push(
-        ctx.env.DB.prepare(
-          `UPDATE debts SET amount_cents = amount_cents - ?, updated_at = ? WHERE tenant_id = ? AND id = ? AND amount_cents > 0`
-        ).bind(remainingPayment, nowIso(), ctx.tenantId, debt.id)
-      );
-      remainingPayment = 0;
-    }
+    statements.push(
+      ctx.env.DB.prepare(
+        `UPDATE debts SET amount_cents = CASE WHEN amount_cents <= ? THEN 0 ELSE amount_cents - ? END,
+                          status = CASE WHEN amount_cents <= ? THEN 'paid' ELSE status END,
+                          updated_at = ? WHERE tenant_id = ? AND id = ? AND amount_cents > 0`
+      ).bind(remainingPayment, remainingPayment, remainingPayment, nowIso(), ctx.tenantId, debt.id)
+    );
+    remainingPayment = Math.max(0, remainingPayment - debt.amount_cents);
   }
 
-  const fullyPaid = amountCents >= totalDebtBefore;
-  const remainingCents = Math.max(0, totalDebtBefore - amountCents);
+  // Recalcular saldo leyendo las deudas abiertas DESPUES del batch
+  let remainingCents = 0;
+  let fullyPaid = false;
 
   try {
     if (typeof ctx.env.DB.batch === 'function') {
@@ -332,6 +351,14 @@ export async function reconcilePayment(
     }
     throw err;
   }
+
+  const openDebtsAfter = await ctx.env.DB.prepare(
+    `SELECT COALESCE(SUM(amount_cents), 0) AS total FROM debts WHERE tenant_id = ? AND client_id = ? AND status IN ('pending', 'promised')`
+  )
+    .bind(ctx.tenantId, clientId)
+    .first<{ total: number }>();
+  remainingCents = Number(openDebtsAfter?.total ?? 0);
+  fullyPaid = remainingCents === 0;
 
   // Si fue pago parcial, sincronizamos el contrato
   if (!fullyPaid && remainingCents > 0) {
@@ -368,13 +395,26 @@ export async function reconcilePayment(
   }
 
   // 6. Cerrar promesas y convenios si liquidó
-  if (fullyPaid) {
-    await ctx.env.DB.prepare(
-      "UPDATE promises SET status = 'fulfilled' WHERE tenant_id = ? AND client_id = ? AND status = 'open'"
+  // 6. Promesas: kept cuando los pagos recibidos desde su creación suman lo prometido
+  const openPromises = await ctx.env.DB.prepare(
+    `SELECT id, amount_cents, created_at FROM promises WHERE tenant_id = ? AND client_id = ? AND status = 'open'`
+  )
+    .bind(ctx.tenantId, clientId)
+    .all<{ id: string; amount_cents: number; created_at: string }>();
+  for (const p of openPromises.results ?? []) {
+    const paidRow = await ctx.env.DB.prepare(
+      `SELECT COALESCE(SUM(amount_cents), 0) AS total FROM payments WHERE tenant_id = ? AND client_id = ? AND paid_at >= ?`
     )
-      .bind(ctx.tenantId, clientId)
-      .run();
+      .bind(ctx.tenantId, clientId, p.created_at)
+      .first<{ total: number }>();
+    if (Number(paidRow?.total ?? 0) >= Number(p.amount_cents) && Number(p.amount_cents) > 0) {
+      await ctx.env.DB.prepare(`UPDATE promises SET status = 'kept' WHERE tenant_id = ? AND id = ?`)
+        .bind(ctx.tenantId, p.id)
+        .run();
+    }
+  }
 
+  if (fullyPaid) {
     await ctx.env.DB.prepare(
       "UPDATE a2a_agreements SET status = 'fulfilled', updated_at = ? WHERE tenant_id = ? AND client_id = ? AND status IN ('pending', 'payment_reported')"
     )

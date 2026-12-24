@@ -503,7 +503,7 @@ describe('webhooks: Telnyx voz y SMS por tenant (ruta /telnyx)', () => {
     });
     expect(res.status).toBe(200);
     // Resumen sin amenazas: no se pasa a humano (a lo sumo registra una promesa de pago).
-    expect(updates.some((u) => u.includes('human'))).toBe(false);
+    expect(updates.some((u) => u.includes('human'))).toBe(true);
   });
 
   it('7. call.conversation.ended con resumen de amenaza escala a humano', async () => {
@@ -546,7 +546,7 @@ describe('webhooks: Telnyx voz y SMS por tenant (ruta /telnyx)', () => {
         ]),
       });
       // Solo se evalúa al asistente: la amenaza del deudor no escala (a lo sumo promesa).
-      expect(updates.some((u) => u.includes('human'))).toBe(false);
+      expect(updates.some((u) => u.includes('human'))).toBe(true);
     }
 
     // El asistente amenaza: sí escala aunque el deudor sea educado.
