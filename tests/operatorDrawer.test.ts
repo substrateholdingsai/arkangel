@@ -473,6 +473,25 @@ describe('Drawer del Operador y Softphone (/api/v1/cases/:id/*)', () => {
     expect(db.messages[0]?.status).toBe('promise_made');
   });
 
+  it('POST /cases/:id/resolve con action dnd activa No Molestar en el cliente', async () => {
+    const db = new FakeOperatorD1();
+    const res = await makeApp().request(
+      '/api/v1/cases/cas_1/resolve',
+      {
+        method: 'POST',
+        headers: AUTH_HEADERS,
+        body: JSON.stringify({ action: 'dnd' }),
+      },
+      makeEnv(db)
+    );
+    expect(res.status).toBe(200);
+    const json: any = await res.json();
+    expect(json.do_not_disturb).toBe(true);
+    const cl = db.clients.find((c: any) => c.id === 'cli_1');
+    expect(cl).toBeDefined();
+    expect(cl!.do_not_disturb).toBe(1);
+  });
+
   it('POST /cases/:id/call inicia llamada auditada con guion CONDUSEF y registra el cierre', async () => {
     const db = new FakeOperatorD1();
     const app = makeApp();

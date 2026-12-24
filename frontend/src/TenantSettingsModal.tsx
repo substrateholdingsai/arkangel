@@ -30,13 +30,7 @@ import {
   type TestChannelResult,
 } from './api';
 
-type ChannelSetting =
-  | 'whatsapp'
-  | 'sms'
-  | 'email'
-  | 'cobre'
-  | 'conekta'
-  | 'voice';
+type ChannelSetting = 'whatsapp' | 'sms' | 'email' | 'cobre' | 'conekta' | 'voice';
 
 interface TenantSettingsModalProps {
   open: boolean;
@@ -44,10 +38,25 @@ interface TenantSettingsModalProps {
   onSaved: () => void;
 }
 
+function isValidClabe(clabe: string): boolean {
+  const clean = clabe.replace(/[\s-]/g, '').trim();
+  if (!/^\d{18}$/.test(clean)) return false;
+  const weights = [3, 7, 1];
+  let sum = 0;
+  for (let i = 0; i < 17; i++) {
+    const digit = Number(clean[i]);
+    const w = weights[i % 3]!;
+    sum += (digit * w) % 10;
+  }
+  const check = (10 - (sum % 10)) % 10;
+  return check === Number(clean[17]);
+}
+
 export function TenantSettingsModal({ open, onClose, onSaved }: TenantSettingsModalProps) {
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [clabeError, setClabeError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [copiedUrl, setCopiedUrl] = useState<string | null>(null);
 
@@ -58,6 +67,7 @@ export function TenantSettingsModal({ open, onClose, onSaved }: TenantSettingsMo
     config_mode: 'db',
     razon_social: '',
     condusef_registro: '',
+    clabe_cobro: null,
     allowed_payment_domains: '',
     tz: 'America/Mexico_City',
     send_window_start: 8,
@@ -237,10 +247,7 @@ export function TenantSettingsModal({ open, onClose, onSaved }: TenantSettingsMo
     }
   };
 
-  const updateChannelField = (
-    channelName: ChannelSetting,
-    patch: Partial<TenantChannelConfig>
-  ) => {
+  const updateChannelField = (channelName: ChannelSetting, patch: Partial<TenantChannelConfig>) => {
     setChannels((prev) =>
       prev.map((ch) => (ch.channel === channelName ? { ...ch, ...patch } : ch))
     );
@@ -255,7 +262,7 @@ export function TenantSettingsModal({ open, onClose, onSaved }: TenantSettingsMo
       prev.map((ch) => {
         if (ch.channel !== channelName) return ch;
         const creds = { ...(ch.credentials ?? {}) };
-        const canal = { ...(creds[channelName] as Record<string, unknown> | undefined) ?? {} };
+        const canal = { ...((creds[channelName] as Record<string, unknown> | undefined) ?? {}) };
         if (value === '') delete canal[fieldKey];
         else canal[fieldKey] = value;
         creds[channelName] = canal;
@@ -495,6 +502,28 @@ export function TenantSettingsModal({ open, onClose, onSaved }: TenantSettingsMo
                     />
                   </div>
 
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 mb-1">
+                      CLABE de Cobro (18 dígitos · dígito verificador NOM-184)
+                    </label>
+                    <input
+                      type="text"
+                      value={form.clabe_cobro ?? ''}
+                      onChange={(e) => {
+                        const v = e.target.value;
+                        setForm({ ...form, clabe_cobro: v });
+                        setClabeError(
+                          v && !isValidClabe(v)
+                            ? 'CLABE inválida: dígito verificador incorrecto'
+                            : null
+                        );
+                      }}
+                      placeholder="Ej. 012180001234567899"
+                      className={`w-full rounded-lg border border-slate-300 px-3 py-2 text-xs font-mono text-slate-900 focus:outline-none focus:ring-2 ${clabeError ? 'focus:ring-red-500/30 focus:border-red-500' : 'focus:ring-emerald-500/30 focus:border-emerald-600'}`}
+                    />
+                    {clabeError && <p className="mt-1 text-[11px] text-red-600">{clabeError}</p>}
+                  </div>
+
                   <div className="sm:col-span-2">
                     <label className="block text-xs font-medium text-slate-700 mb-1">
                       Razón Social Registrada (Se imprime en primer contacto y guion Softphone)
@@ -674,8 +703,7 @@ export function TenantSettingsModal({ open, onClose, onSaved }: TenantSettingsMo
                         ? (ch.credentials as Record<string, unknown>)
                         : {}) ?? {};
                     const canalCreds =
-                      (creds[ch.channel] &&
-                        typeof creds[ch.channel] === 'object'
+                      (creds[ch.channel] && typeof creds[ch.channel] === 'object'
                         ? (creds[ch.channel] as Record<string, unknown>)
                         : {}) ?? {};
 
@@ -732,23 +760,55 @@ export function TenantSettingsModal({ open, onClose, onSaved }: TenantSettingsMo
                       secretFields.push(
                         { key: 'api_key', label: 'API Key Telnyx', placeholder: 'sk_...' },
                         { key: 'token', label: 'Token Meta (EAA...)', placeholder: 'EAA...' },
-                        { key: 'phone_number_id', label: 'Phone Number ID (Meta)', placeholder: '101...' },
-                        { key: 'template_name', label: 'Plantilla aprobada', placeholder: 'recordatorio_pago_mx' },
+                        {
+                          key: 'phone_number_id',
+                          label: 'Phone Number ID (Meta)',
+                          placeholder: '101...',
+                        },
+                        {
+                          key: 'template_name',
+                          label: 'Plantilla aprobada',
+                          placeholder: 'recordatorio_pago_mx',
+                        },
                         { key: 'template_lang', label: 'Idioma plantilla', placeholder: 'es_MX' },
-                        { key: 'webhook_secret', label: 'Webhook Secret (Meta App Secret)', placeholder: 'sk_live_...' }
+                        {
+                          key: 'webhook_secret',
+                          label: 'Webhook Secret (Meta App Secret)',
+                          placeholder: 'sk_live_...',
+                        }
                       );
                     } else if (ch.channel === 'sms') {
                       secretFields.push(
                         { key: 'api_key', label: 'API Key Telnyx', placeholder: 'sk_...' },
-                        { key: 'messaging_profile_id', label: 'Messaging Profile ID', placeholder: 'mp_...' },
-                        { key: 'from_number', label: 'Número remitente (E.164)', placeholder: '+525590001122' },
-                        { key: 'webhook_secret', label: 'Webhook Secret (Ed25519)', placeholder: 'base64...' }
+                        {
+                          key: 'messaging_profile_id',
+                          label: 'Messaging Profile ID',
+                          placeholder: 'mp_...',
+                        },
+                        {
+                          key: 'from_number',
+                          label: 'Número remitente (E.164)',
+                          placeholder: '+525590001122',
+                        },
+                        {
+                          key: 'webhook_secret',
+                          label: 'Webhook Secret (Ed25519)',
+                          placeholder: 'base64...',
+                        }
                       );
                     } else if (ch.channel === 'email') {
                       secretFields.push(
                         { key: 'api_key', label: 'API Key Resend', placeholder: 're_...' },
-                        { key: 'from_email', label: 'Correo remitente', placeholder: 'avisos@despacho.mx' },
-                        { key: 'webhook_secret', label: 'Webhook Secret (Svix)', placeholder: 'whsec_...' }
+                        {
+                          key: 'from_email',
+                          label: 'Correo remitente',
+                          placeholder: 'avisos@despacho.mx',
+                        },
+                        {
+                          key: 'webhook_secret',
+                          label: 'Webhook Secret (Svix)',
+                          placeholder: 'whsec_...',
+                        }
                       );
                     } else if (ch.channel === 'cobre') {
                       secretFields.push(
@@ -758,16 +818,36 @@ export function TenantSettingsModal({ open, onClose, onSaved }: TenantSettingsMo
                     } else if (ch.channel === 'conekta') {
                       secretFields.push(
                         { key: 'api_key', label: 'API Key Conekta', placeholder: 'sk_test_...' },
-                        { key: 'webhook_secret', label: 'Webhook Secret Conekta', placeholder: '...' }
+                        {
+                          key: 'webhook_secret',
+                          label: 'Webhook Secret Conekta',
+                          placeholder: '...',
+                        }
                       );
                     } else if (ch.channel === 'voice') {
                       secretFields.push(
                         { key: 'api_key', label: 'API Key Telnyx', placeholder: 'sk_...' },
-                        { key: 'from_number', label: 'Número remitente (E.164)', placeholder: '+525590001122' },
+                        {
+                          key: 'from_number',
+                          label: 'Número remitente (E.164)',
+                          placeholder: '+525590001122',
+                        },
                         { key: 'connection_id', label: 'Connection ID', placeholder: 'conn_...' },
-                        { key: 'assistant_id', label: 'Asistente de Voz (AI Assistant)', placeholder: 'asst_...' },
-                        { key: 'escalation_number', label: 'Número de escalación humana', placeholder: '+525590001122' },
-                        { key: 'webhook_secret', label: 'Webhook Secret Telnyx Voice', placeholder: 'base64...' }
+                        {
+                          key: 'assistant_id',
+                          label: 'Asistente de Voz (AI Assistant)',
+                          placeholder: 'asst_...',
+                        },
+                        {
+                          key: 'escalation_number',
+                          label: 'Número de escalación humana',
+                          placeholder: '+525590001122',
+                        },
+                        {
+                          key: 'webhook_secret',
+                          label: 'Webhook Secret Telnyx Voice',
+                          placeholder: 'base64...',
+                        }
                       );
                     }
 
@@ -864,13 +944,12 @@ export function TenantSettingsModal({ open, onClose, onSaved }: TenantSettingsMo
                                 const limpiar = Boolean(edit?.cleared);
                                 const configurado =
                                   Boolean(baseVal) ||
-                                  (field.key === 'api_key' ? ch.has_api_key : ch.has_webhook_secret);
+                                  (field.key === 'api_key'
+                                    ? ch.has_api_key
+                                    : ch.has_webhook_secret);
 
                                 return (
-                                  <div
-                                    key={field.key}
-                                    className="flex flex-col gap-1"
-                                  >
+                                  <div key={field.key} className="flex flex-col gap-1">
                                     <label className="flex items-center justify-between gap-2 text-[11px] font-medium text-slate-600">
                                       <span>{field.label}</span>
                                       {configurado ? (
@@ -885,7 +964,11 @@ export function TenantSettingsModal({ open, onClose, onSaved }: TenantSettingsMo
                                         disabled={!isActive}
                                         value={valor}
                                         onChange={(e) => {
-                                          updateChannelCredential(ch.channel, field.key, e.target.value);
+                                          updateChannelCredential(
+                                            ch.channel,
+                                            field.key,
+                                            e.target.value
+                                          );
                                         }}
                                         placeholder={limpiar ? 'se borrará' : field.placeholder}
                                         className={`w-full rounded-md border border-slate-300 px-2.5 py-1.5 text-xs font-mono text-slate-900 disabled:bg-slate-100 ${
@@ -909,7 +992,9 @@ export function TenantSettingsModal({ open, onClose, onSaved }: TenantSettingsMo
                                         <button
                                           type="button"
                                           disabled={!isActive}
-                                          onClick={() => toggleClearCredential(ch.channel, field.key, !limpiar)}
+                                          onClick={() =>
+                                            toggleClearCredential(ch.channel, field.key, !limpiar)
+                                          }
                                           className="rounded-md border border-slate-300 bg-white px-2 py-1.5 text-[10px] text-red-600 disabled:bg-slate-100 disabled:opacity-50"
                                           title={limpiar ? 'Conservar' : 'Borrar secreto'}
                                         >

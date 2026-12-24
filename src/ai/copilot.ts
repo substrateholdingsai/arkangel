@@ -81,6 +81,11 @@ function buildFallbackReply(
 ): string {
   const q = question.toLowerCase();
 
+  const avisoConfig =
+    !meta.razonSocial || !meta.condusef
+      ? 'Falta configurar la razón social o el registro del despacho.\n\n'
+      : '';
+
   if (
     q.includes('nuevo') ||
     q.includes('empiezo') ||
@@ -91,7 +96,8 @@ function buildFallbackReply(
     q.includes('cómo funciona')
   ) {
     return [
-      `¡Bienvenido a **Arkangel**! Aquí tienes tu guía rápida de operación en tiempo real:`,
+      avisoConfig +
+        `¡Bienvenido a **Arkangel**! Aquí tienes tu guía rápida de operación en tiempo real:`,
       ``,
       `1. **Revisa casos urgentes ("Delegados a Humano")**: Ahora mismo tienes **${meta.humanCases.length} caso(s)** escalados por la IA que requieren atención humana${meta.humanCases.length > 0 ? ` (${meta.humanCases.map((c) => `${c.name} por ${c.amount}`).join(', ')})` : ''}. Haz clic en la pestaña **Delegados a Humano** de la tabla y pulsa **Atender**.`,
       `2. **Disparo Autónomo IA**: Hay **${meta.readyCount} caso(s)** en cola listos para disparo. La ventana legal NOM-184 (08:00–22:00 CDMX) está **${meta.windowOpen ? 'Abierta' : 'Cerrada'}** (hora local: ${String(meta.horaLocal).padStart(2, '0')}:00h).`,
@@ -109,7 +115,8 @@ function buildFallbackReply(
   ) {
     if (meta.activeCase && meta.suggestedDraft) {
       return [
-        `Para el caso activo de **${meta.activeCase.name}** (saldo: **${meta.activeCase.amount}**, contactos 24h: ${meta.activeCase.contactos24h}/${meta.activeCase.maxContactos24h}):`,
+        avisoConfig +
+          `Para el caso activo de **${meta.activeCase.name}** (saldo: **${meta.activeCase.amount}**, contactos 24h: ${meta.activeCase.contactos24h}/${meta.activeCase.maxContactos24h}):`,
         meta.activeCase.lastInbound
           ? `\nÚltimo mensaje del cliente: *"${meta.activeCase.lastInbound}"*`
           : '',
@@ -118,7 +125,7 @@ function buildFallbackReply(
         .filter(Boolean)
         .join('\n');
     }
-    return `Abre primero cualquier caso con el botón **Atender** o **Abrir** en la tabla para que pueda leer su contrato, CLABE autorizada y último WhatsApp, y redactarte una respuesta validada por el Motor Legal.`;
+    return avisoConfig + `Abre primero cualquier caso con el botón **Atender** o **Abrir** en la tabla para que pueda leer su contrato, CLABE autorizada y último WhatsApp, y redactarte una respuesta validada por el Motor Legal.`;
   }
 
   if (
@@ -129,7 +136,8 @@ function buildFallbackReply(
     q.includes('bloque')
   ) {
     return [
-      `El **Motor Legal de Arkangel** ejecuta **12 reglas y 48 conductas prohibidas** en modalidad *fail-closed* (hoy lleva **${meta.bloqueosHoy} bloqueo(s)**):`,
+      avisoConfig +
+        `El **Motor Legal de Arkangel** ejecuta **12 reglas y 48 conductas prohibidas** en modalidad *fail-closed* (hoy lleva **${meta.bloqueosHoy} bloqueo(s)**):`,
       ``,
       `- **1.1 Identidad obligatoria (LFPC Art. 112 Bis)**: Todo primer contacto debe incluir **${meta.razonSocial}** y registro **${meta.condusef}**.`,
       `- **1.2 Usurpación (CPF Art. 250)**: Prohibido fingir ser juez, tribunal, ministerio público, SAT, PROFECO o "institución de crédito" si no eres banco.`,
@@ -140,7 +148,8 @@ function buildFallbackReply(
   }
 
   return [
-    `**Estado en vivo de ${meta.razonSocial} (${meta.condusef})**:`,
+    avisoConfig +
+      `**Estado en vivo de ${meta.razonSocial} (${meta.condusef})**:`,
     `- **Casos escalados a humano**: ${meta.humanCases.length} (${meta.humanCases.map((c) => `${c.name}: ${c.amount}`).join(', ') || 'ninguno'})`,
     `- **Casos en cola listos para disparo IA**: ${meta.readyCount}`,
     `- **Promesas de pago activas hoy**: ${meta.promisedCount}`,
@@ -335,11 +344,8 @@ export async function askCopilot(
     }
   }
 
-  const finalReply =
-    !legal.nombreLegal || !legal.condusef
-      ? 'Falta configurar la razón social o el registro.'
-      : aiReply ||
-        buildFallbackReply(input.message, {
+  const finalReply = aiReply ||
+    buildFallbackReply(input.message, {
       razonSocial: legal.nombreLegal,
       condusef: legal.condusef,
       windowOpen,

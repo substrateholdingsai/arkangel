@@ -1,4 +1,4 @@
-﻿/**
+/**
  * Guardias de autorización de las rutas.
  *
  * Cada ruta declara qué necesita: un **principal** (quién llama) y un

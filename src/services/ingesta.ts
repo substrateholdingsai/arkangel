@@ -25,9 +25,6 @@ export interface IntakeResult {
   accepted: number;
   skipped: number;
   preview: IntakePreviewRow[];
-  rowsToReview: IntakeReviewRow[];
-  toReview: IntakeReviewRow[];
-  review: IntakeReviewRow[];
   filasRevision: IntakeReviewRow[];
 }
 
@@ -81,6 +78,15 @@ export async function ingestRows(
   for (const [key, row] of seen) {
     try {
       const phone = key.split('|')[0] ?? '';
+      const line = row.linea;
+
+      // 1d: CLABE inválida va a revisión antes de crear al cliente
+      if (row.clabe && !isValidClabe(row.clabe)) {
+        rowsToReview.push({ reason: 'clabe_invalida', linea: line, phone: phone || null, row });
+        skipped++;
+        continue;
+      }
+
       const client = await findOrCreateClient(ctx, {
         name: row.nombre,
         phone,
@@ -90,24 +96,27 @@ export async function ingestRows(
       });
 
       const amountCents = row.montoCents;
+      const rowFolio = row.ref?.trim() || null;
 
-      if (row.clabe && !isValidClabe(row.clabe)) {
-        skipped++;
-        continue;
+      // 1c: deuda pagada que reaparece -> revisión, nunca caso nuevo
+      if (rowFolio) {
+        const paid = await ctx.env.DB.prepare(
+          'SELECT id FROM debts WHERE tenant_id = ? AND client_id = ? AND folio = ? AND status = ? LIMIT 1'
+        )
+          .bind(ctx.tenantId, client.id, rowFolio, 'paid')
+          .first<{ id: string }>();
+        if (paid) {
+          rowsToReview.push({ reason: 'deuda_ya_pagada', linea: line, phone: phone || null, row });
+          skipped++;
+          continue;
+        }
       }
 
       const pending = await listPendingDebts(ctx, client.id);
-      const rowFolio = row.ref?.trim() || null;
 
-      // Deuda duplicada / ambigua: sin folio y varias deudas abiertas -> revisión
+      // sin folio y varias deudas abiertas -> revisión
       if (!rowFolio && pending.length > 1) {
-        const reviewRow: IntakeReviewRow = {
-          reason: 'deuda_duplicada_sin_folio',
-          linea: row.linea,
-          phone: key.split('|')[0] ?? null,
-          row,
-        };
-        rowsToReview.push(reviewRow);
+        rowsToReview.push({ reason: 'deuda_duplicada_sin_folio', linea: line, phone: phone || null, row });
         skipped++;
         continue;
       }
@@ -125,7 +134,6 @@ export async function ingestRows(
       const dueDate = row.vencimiento ?? targetDebt?.due_date ?? caseDate;
 
       if (targetDebt) {
-        // Actualizar deuda existente (conserva vencimiento si el CSV no trae)
         const newAmount = amountCents;
         const newDue = row.vencimiento ?? targetDebt.due_date;
         if (targetDebt.amount_cents !== newAmount || targetDebt.due_date !== newDue) {
@@ -136,7 +144,12 @@ export async function ingestRows(
             .run();
           await logEvent(ctx, 'deuda.actualizada', {
             clientId: client.id,
-            payload: { debtId: targetDebt.id, amountCents: newAmount, dueDate: newDue, folio: rowFolio },
+            payload: {
+              debtId: targetDebt.id,
+              antes: { amountCents: targetDebt.amount_cents, dueDate: targetDebt.due_date },
+              despues: { amountCents: newAmount, dueDate: newDue },
+              folio: rowFolio,
+            },
           });
         }
       } else {
@@ -149,7 +162,10 @@ export async function ingestRows(
             .first<{ id: string }>();
           folioExists = !!existingFolio;
         }
-        if (!folioExists && !pending.some((debt) => debt.amount_cents === amountCents && debt.due_date === dueDate)) {
+        const duplicadaPorMontoFecha = !rowFolio && pending.some(
+          (debt) => debt.amount_cents === amountCents && debt.due_date === dueDate
+        );
+        if (!folioExists && !duplicadaPorMontoFecha) {
           await createDebt(ctx, {
             tenantId: ctx.tenantId,
             clientId: client.id,
@@ -172,7 +188,7 @@ export async function ingestRows(
 
       try {
         const existingContract = await getContractByClient(ctx, client.id);
-        const clabe = row.clabe ?? ctx.tenant.clabe_cobro ?? null;
+        const rowClabe = row.clabe ?? null;
         const tasaPct = row.tasaPct ?? null;
         if (!existingContract) {
           const legal = configLegal(ctx);
@@ -181,18 +197,19 @@ export async function ingestRows(
             clientId: client.id,
             montoPactadoCents: totalCents,
             tasaPct,
-            clabe,
+            clabe: rowClabe ?? ctx.tenant.clabe_cobro ?? null,
             nombreLegal: legal.nombreLegal || null,
             condusef: legal.condusef || null,
           });
         } else if (
-          (clabe && existingContract.clabe !== clabe) ||
-          (tasaPct !== null && existingContract.tasa_pct !== tasaPct)
+          (rowClabe && existingContract.clabe !== rowClabe) ||
+          (tasaPct !== null && existingContract.tasa_pct !== tasaPct) ||
+          existingContract.monto_pactado_cents !== totalCents
         ) {
           await ctx.env.DB.prepare(
             'UPDATE contracts SET clabe = COALESCE(?, clabe), tasa_pct = COALESCE(?, tasa_pct), monto_pactado_cents = ?, updated_at = ? WHERE tenant_id = ? AND id = ?'
           )
-            .bind(clabe, tasaPct, totalCents, nowIso(), ctx.tenantId, existingContract.id)
+            .bind(rowClabe, tasaPct, totalCents, nowIso(), ctx.tenantId, existingContract.id)
             .run();
         }
       } catch {
@@ -256,9 +273,6 @@ export async function ingestRows(
     accepted,
     skipped,
     preview,
-    rowsToReview,
-    toReview: rowsToReview,
-    review: rowsToReview,
     filasRevision: rowsToReview,
   };
 }

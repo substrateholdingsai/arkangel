@@ -1,4 +1,4 @@
-﻿-- 0023: Order 5 verdad y memoria
+-- 0023: Order 5 verdad y memoria
 ALTER TABLE tenants ADD COLUMN clabe_cobro TEXT;
 ALTER TABLE debts ADD COLUMN folio TEXT;
 ALTER TABLE tenants ADD COLUMN promesa_gracia_dias INTEGER NOT NULL DEFAULT 1;

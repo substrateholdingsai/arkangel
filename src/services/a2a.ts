@@ -427,7 +427,7 @@ export async function evaluateA2AOffer(
     return {
       accepted: false,
       status: 'rejected_below_floor',
-      reason: 'La negociaciÃ³n automatizada A2A no estÃ¡ habilitada para este despacho.',
+      reason: 'La negociación automatizada A2A no está habilitada para este despacho.',
     };
   }
 

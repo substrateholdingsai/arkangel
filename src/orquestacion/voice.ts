@@ -1,4 +1,4 @@
-﻿/**
+/**
  * Pipeline de voz del spike: STT → LLM → TTS, con barge-in.
  *
  * El orden de una llamada:

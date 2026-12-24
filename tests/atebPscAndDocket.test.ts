@@ -408,17 +408,14 @@ describe('Conector ATEB Servicios PSC y Cuaderno Judicial NOM-151', () => {
     expect(docket?.liquidacion.diasMora).toBeGreaterThan(0);
     expect(docket?.pruebasNom151).toHaveLength(1);
     expect(docket?.custodiaWorm.cadenaValida).toBe(true);
-    expect(docket).toBeTruthy();
 
     // Prueba de renderizado HTML imprimible
     const html = renderJudicialDocketHtml(docket!);
     expect(html).toContain('CUADERNO DE PRUEBAS ELECTRÓNICAS');
     expect(html).not.toContain('MATERIALIDAD');
-    expect(html).not.toContain('MATERIALIDAD');
     expect(html).toContain('Garza & Asociados Cobranza Corporativa S.C.');
     expect(html).toContain('Mauricio Garza Toussaint');
     expect(html).toContain('ARTÍCULO 1298-A DEL CÓDIGO DE COMERCIO');
-    expect(html).not.toContain('MATERIALIDAD');
     expect(html).not.toContain('Artículo 29-A CFF');
     expect(html).not.toContain('69-B');
     expect(html).not.toContain('PERITAJE');
@@ -433,7 +430,12 @@ describe('Conector ATEB Servicios PSC y Cuaderno Judicial NOM-151', () => {
       c.set('tenantId', 't_psc');
       c.set('user', { id: 'usr_1', email: 'test@garza.mx', role: 'admin' });
       c.set('sesionNativa', {
-        user: { id: 'usr_1', email: 'test@garza.mx', fullName: 'Test', platformRole: 'super_admin' },
+        user: {
+          id: 'usr_1',
+          email: 'test@garza.mx',
+          fullName: 'Test',
+          platformRole: 'super_admin',
+        },
         memberships: [],
       });
       await next();

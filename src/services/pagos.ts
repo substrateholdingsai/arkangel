@@ -95,50 +95,51 @@ export async function reconcilePayment(
   let matchedBy: ReconcileResult['matchedBy'] = null;
   let ambiguous = false;
   let clabeShared = false;
+  let refResolved = false;
   const candidates: Array<{ id: string; by: ReconcileResult['matchedBy'] }> = [];
 
   const cleanRef = input.reference?.trim() || null;
   if (cleanRef) {
-    const caseRow = await ctx.env.DB.prepare(
-      'SELECT client_id FROM cases WHERE tenant_id = ? AND id = ? LIMIT 1'
+    const caseRows = await ctx.env.DB.prepare(
+      'SELECT client_id FROM cases WHERE tenant_id = ? AND id = ?'
     )
       .bind(ctx.tenantId, cleanRef)
-      .first<{ client_id: string }>();
-    if (caseRow?.client_id) {
-      candidates.push({ id: caseRow.client_id, by: 'reference' });
-    } else {
-      const debtRow = await ctx.env.DB.prepare(
-        'SELECT client_id FROM debts WHERE tenant_id = ? AND folio = ? LIMIT 1'
-      )
-        .bind(ctx.tenantId, cleanRef)
-        .first<{ client_id: string }>();
-      if (debtRow?.client_id) {
-        candidates.push({ id: debtRow.client_id, by: 'reference' });
-      }
+      .all<{ client_id: string }>();
+    for (const r of caseRows.results ?? []) {
+      if (r.client_id) candidates.push({ id: r.client_id, by: 'reference' });
     }
+    const debtRows = await ctx.env.DB.prepare(
+      'SELECT client_id FROM debts WHERE tenant_id = ? AND folio = ?'
+    )
+      .bind(ctx.tenantId, cleanRef)
+      .all<{ client_id: string }>();
+    for (const r of debtRows.results ?? []) {
+      if (r.client_id) candidates.push({ id: r.client_id, by: 'reference' });
+    }
+    refResolved = (caseRows.results ?? []).length > 0 || (debtRows.results ?? []).length > 0;
   }
 
   const normalizedPhone = input.phone ? normalizePhone(input.phone) : null;
   if (normalizedPhone) {
-  const clientRow = await ctx.env.DB.prepare(
-      'SELECT id FROM clients WHERE tenant_id = ? AND phone = ? LIMIT 1'
+    const phoneRows = await ctx.env.DB.prepare(
+      'SELECT id FROM clients WHERE tenant_id = ? AND phone = ?'
     )
       .bind(ctx.tenantId, normalizedPhone)
-      .first<{ id: string }>();
-    if (clientRow?.id) {
-      candidates.push({ id: clientRow.id, by: 'phone' });
+      .all<{ id: string }>();
+    for (const r of phoneRows.results ?? []) {
+      if (r.id) candidates.push({ id: r.id, by: 'phone' });
     }
   }
 
   const cleanEmail = input.email?.trim().toLowerCase() || null;
   if (cleanEmail) {
-    const clientRow = await ctx.env.DB.prepare(
-      'SELECT id FROM clients WHERE tenant_id = ? AND lower(email) = ? LIMIT 1'
+    const emailRows = await ctx.env.DB.prepare(
+      'SELECT id FROM clients WHERE tenant_id = ? AND lower(email) = ?'
     )
       .bind(ctx.tenantId, cleanEmail)
-      .first<{ id: string }>();
-    if (clientRow?.id) {
-      candidates.push({ id: clientRow.id, by: 'email' });
+      .all<{ id: string }>();
+    for (const r of emailRows.results ?? []) {
+      if (r.id) candidates.push({ id: r.id, by: 'email' });
     }
   }
 
@@ -151,7 +152,9 @@ export async function reconcilePayment(
       )
         .bind(ctx.tenantId, cleanClabe)
         .all<{ client_id: string }>();
-      const ids = Array.from(new Set((contracts.results ?? []).map((r: any) => r.client_id).filter(Boolean)));
+      const ids = Array.from(
+        new Set((contracts.results ?? []).map((r: any) => r.client_id).filter(Boolean))
+      );
       if (ids.length === 1) {
         candidates.push({ id: ids[0]!, by: 'clabe' });
         pushed = true;
@@ -203,32 +206,6 @@ export async function reconcilePayment(
   }
 
   if (!clientId) {
-    // CLABE compartida sin otros datos
-    if (cleanClabe) {
-      const contracts = await ctx.env.DB.prepare(
-        'SELECT client_id FROM contracts WHERE tenant_id = ? AND clabe = ?'
-      )
-        .bind(ctx.tenantId, cleanClabe)
-        .all<{ client_id: string }>();
-      const ids = Array.from(new Set((contracts.results ?? []).map((r: any) => r.client_id).filter(Boolean)));
-      if (ids.length > 1) {
-        await logEvent(ctx, 'pago.ambiguo', {
-          clientId: null,
-          payload: { amountCents, trackingKey, clabe: cleanClabe },
-        });
-        return {
-          status: 'ambiguous',
-          clientId: null,
-          clientName: null,
-          caseId: null,
-          matchedBy: null,
-          appliedCents: 0,
-          remainingCents: 0,
-          fullyPaid: false,
-          trackingKey,
-        };
-      }
-    }
     return {
       status: 'unmatched',
       clientId: null,
@@ -247,17 +224,17 @@ export async function reconcilePayment(
   )
     .bind(ctx.tenantId, clientId)
     .first<{ name: string }>();
-  // debug removed
-
   const clientName = clientInfo?.name ?? 'Cliente';
 
   const pendingDebts = await listPendingDebts(ctx, clientId);
   const targetDebtByFolio =
-    cleanRef && pendingDebts.length
-      ? pendingDebts.find((d) => d.folio === cleanRef || d.id === cleanRef) ?? null
+    refResolved && pendingDebts.length
+      ? (pendingDebts.find((d) => d.folio === cleanRef || d.id === cleanRef) ?? null)
       : null;
 
-  if (!targetDebtByFolio && pendingDebts.length > 1 && !cleanRef) {
+  // 1i: referencia que no coincide con caso ni folio se trata como si no viniera;
+  // varias deudas abiertas sin referencia decisiva -> ambiguous
+  if (!targetDebtByFolio && pendingDebts.length > 1 && !refResolved) {
     await logEvent(ctx, 'pago.ambiguo', {
       caseId: null,
       clientId,
@@ -276,8 +253,12 @@ export async function reconcilePayment(
     };
   }
 
-  const debtsToApply = targetDebtByFolio ? [targetDebtByFolio] : pendingDebts;
-  const totalDebtBefore = debtsToApply.reduce((s, d) => s + d.amount_cents, 0);
+  // 1g/1j: se abona contra TODAS las deudas abiertas (folio primero si hay),
+  // el descuento va dentro del UPDATE para no perder pagos concurrentes.
+  const ordered = (targetDebtByFolio ? [targetDebtByFolio] : []).concat(
+    pendingDebts.filter((d) => d.id !== (targetDebtByFolio?.id ?? null))
+  );
+  const totalDebtBefore = pendingDebts.reduce((s, d) => s + d.amount_cents, 0);
 
   // 4. Aplicar pago: fila payments + abono en el mismo batch
   const payId = newId('pay');
@@ -300,7 +281,7 @@ export async function reconcilePayment(
   );
 
   let remainingPayment = amountCents;
-  for (const debt of debtsToApply) {
+  for (const debt of ordered) {
     if (remainingPayment <= 0) break;
     if (remainingPayment >= debt.amount_cents) {
       remainingPayment -= debt.amount_cents;
@@ -310,13 +291,12 @@ export async function reconcilePayment(
         ).bind('paid', nowIso(), ctx.tenantId, debt.id)
       );
     } else {
-      const newDebtAmount = debt.amount_cents - remainingPayment;
-      remainingPayment = 0;
       statements.push(
         ctx.env.DB.prepare(
-          `UPDATE debts SET amount_cents = ?, updated_at = ? WHERE tenant_id = ? AND id = ?`
-        ).bind(newDebtAmount, nowIso(), ctx.tenantId, debt.id)
+          `UPDATE debts SET amount_cents = amount_cents - ?, updated_at = ? WHERE tenant_id = ? AND id = ? AND amount_cents > 0`
+        ).bind(remainingPayment, nowIso(), ctx.tenantId, debt.id)
       );
+      remainingPayment = 0;
     }
   }
 

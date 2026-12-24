@@ -544,7 +544,6 @@ export async function getDebtorLegalDocument(
 ): Promise<DebtorLegalDocument | null> {
   const portalData = await getDebtorPortalData(env, id, opts);
   if (!portalData) return null;
-  if (!portalData.creditor.clabe) return null;
 
   const isFiniquito = portalData.status === 'fulfilled';
   const fecha = new Date().toLocaleDateString('es-MX', {

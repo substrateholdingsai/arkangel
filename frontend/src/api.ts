@@ -184,6 +184,33 @@ export interface ContractDetail {
   cfdi_uuid?: string | null;
 }
 
+export interface ClientSummary {
+  id: string;
+  name: string;
+  phone: string;
+  email: string | null;
+  curp: string | null;
+  rfc: string | null;
+  do_not_disturb: number;
+  whatsapp_opt_in: number | null;
+  sms_opt_in: number | null;
+  email_opt_in: number | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface DebtSummary {
+  id: string;
+  amount_cents: number;
+  currency: string;
+  due_date: string;
+  status: 'pending' | 'promised' | 'paid' | 'cancelled';
+  description: string | null;
+  folio: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
 export interface CaseWorkspace {
   ok: boolean;
   case: {
@@ -342,6 +369,7 @@ export interface TenantSettings {
   config_mode: 'db' | 'platform_env';
   razon_social: string;
   condusef_registro: string;
+  clabe_cobro: string | null;
   allowed_payment_domains: string;
   tz: string;
   send_window_start: number;
@@ -509,6 +537,11 @@ export const api = {
 
   caseWorkspace: (caseId: string) =>
     request<CaseWorkspace>(`/api/v1/cases/${encodeURIComponent(caseId)}/workspace`),
+
+  clientDebts: (clientId: string) =>
+    request<{ ok: boolean; client: ClientSummary; debts: DebtSummary[] }>(
+      `/api/v1/clients/${encodeURIComponent(clientId)}`
+    ),
 
   replyCase: (
     caseId: string,
@@ -910,6 +943,12 @@ export const api = {
       }
     ),
 
+  // Cuaderno Procesal Judicial
+  getCaseJudicialDocket: (caseId: string) =>
+    request<{ success: boolean; docket: JudicialDocketData }>(
+      `/api/v1/nom151/cases/${encodeURIComponent(caseId)}/docket`
+    ),
+
   getPscSettings: () =>
     request<{ success: boolean; settings: TenantPscSettings }>('/api/v1/nom151/psc/settings'),
 
@@ -923,8 +962,6 @@ export const api = {
     request<{ success: boolean; verification: WormChainVerification }>(
       `/api/v1/nom151/cases/${encodeURIComponent(caseId)}/worm-chain`
     ),
-
-
 };
 
 export interface DebtorPortalFinancials {
@@ -1130,4 +1167,3 @@ export interface WormChainVerification {
   retentionRequirement: string;
   checkedAt: string;
 }
-

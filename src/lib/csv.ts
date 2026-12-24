@@ -144,7 +144,7 @@ export function detectColumns(rows: string[][]): CsvColumnMap {
   const vencimiento = findColumn(headers, KEYWORDS.vencimiento);
   const rfc = findColumn(headers, ['rfc']);
   const ref = findColumn(headers, KEYWORDS.ref);
-  const clabe = findColumn(headers, ['clabe', 'cuenta']);
+  const clabe = findColumn(headers, ['clabe']);
   const tasa = findColumn(headers, ['tasa', 'interes', 'rate']);
 
   const tieneEncabezado = [nombre, telefono, monto].filter((i) => i >= 0).length >= 2;
@@ -235,7 +235,7 @@ export function rowsToCollectionRows(rows: string[][]): CsvRow[] {
     const clabeRaw = map.clabe !== undefined && map.clabe >= 0 ? cell(map.clabe) : '';
     const tasaRaw = map.tasa !== undefined && map.tasa >= 0 ? cell(map.tasa) : '';
     const resolvedRfc =
-      rfcRaw || (refRaw && /^[A-Z&Ã‘]{3,4}\d{6}[A-Z0-9]{3}$/i.test(refRaw) ? refRaw : null);
+      rfcRaw || (refRaw && /^[A-Z&Ñ]{3,4}\d{6}[A-Z0-9]{3}$/i.test(refRaw) ? refRaw : null);
 
     const montoCents = parseAmountToCents(montoRaw);
     if (!nombre && !telefonoRaw && montoCents === null) return;

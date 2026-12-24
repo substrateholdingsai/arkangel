@@ -786,7 +786,14 @@ api.post('/cases/:id/call', async (c) => {
       // se marca). El assistant_id sale de credentials.voice, nunca del env.
       const vozRow = ctx.channels.find((ch) => ch.channel === 'voice' && ch.status === 'active');
       const vozCreds = vozRow?.credentials?.voice as
-        | { api_key?: string; from_number?: string; connection_id?: string; assistant_id?: string; escalation_number?: string; webhook_secret?: string }
+        | {
+            api_key?: string;
+            from_number?: string;
+            connection_id?: string;
+            assistant_id?: string;
+            escalation_number?: string;
+            webhook_secret?: string;
+          }
         | undefined;
       const voiceOverride: TelnyxCallConfig = {
         apiKey: vozCreds?.api_key,
@@ -796,17 +803,21 @@ api.post('/cases/:id/call', async (c) => {
         escalationNumber: vozCreds?.escalation_number,
       };
 
-      const dialRes = await dialCall(c.env, {
-        to: targetPhone,
-        amd: true,
-        assistantId: voiceOverride.assistantId,
-        greeting: isAiMode ? guionApertura : undefined,
-        customHeaders: {
-          'X-Case-ID': item.id,
-          'X-Tenant-ID': ctx.tenantId,
-          'X-Mode': isAiMode ? 'ai_assistant' : 'operator',
+      const dialRes = await dialCall(
+        c.env,
+        {
+          to: targetPhone,
+          amd: true,
+          assistantId: voiceOverride.assistantId,
+          greeting: isAiMode ? guionApertura : undefined,
+          customHeaders: {
+            'X-Case-ID': item.id,
+            'X-Tenant-ID': ctx.tenantId,
+            'X-Mode': isAiMode ? 'ai_assistant' : 'operator',
+          },
         },
-      }, voiceOverride);
+        voiceOverride
+      );
       if (dialRes.ok && dialRes.callControlId) {
         callControlId = dialRes.callControlId;
         dialStatus = isAiMode ? 'ai_assistant_dialing' : 'dialing';
@@ -1315,9 +1326,10 @@ api.get('/tenant/settings', async (c) => {
       rate_limit_rpm: ctx.config.rateLimitRpm,
       agent_mode: ctx.config.agentMode,
       agent_auto_threshold_cents: ctx.config.agentAutoThresholdCents,
-       dry_run: ctx.config.dryRun,
-       clabe_cobro: ctx.tenant.clabe_cobro ?? null,
-       recording: {
+      dry_run: ctx.config.dryRun,
+      clabe_cobro: ctx.tenant.clabe_cobro ?? null,
+      recording: {
+        enabled: ctx.config.recording?.enabled ?? false,
         announcement: ctx.config.recording?.announcement ?? '',
         retention_days: ctx.config.recording?.retentionDays ?? 0,
         consent_required: ctx.config.recording?.consentRequired ?? true,
@@ -1491,9 +1503,9 @@ api.put('/tenant/settings', async (c) => {
       recordingAnnouncement,
       recordingRetentionDays,
       recordingConsentRequired,
-       recordingPrivacyNoticeUrl,
-       clabeCobro,
-       ctx.tenantId
+      recordingPrivacyNoticeUrl,
+      clabeCobro,
+      ctx.tenantId
     )
     .run();
 
@@ -1541,9 +1553,10 @@ api.put('/tenant/settings', async (c) => {
       rate_limit_rpm: rateLimitRpm,
       agent_mode: agentMode,
       agent_auto_threshold_cents: agentAutoThresholdCents,
-       dry_run: Boolean(dryRun),
-       clabe_cobro: clabeCobro,
-       recording: {
+      dry_run: Boolean(dryRun),
+      clabe_cobro: clabeCobro,
+      recording: {
+        enabled: Boolean(recordingEnabled),
         announcement: recordingAnnouncement,
         retention_days: recordingRetentionDays,
         consent_required: Boolean(recordingConsentRequired),
@@ -1668,8 +1681,7 @@ api.delete('/tenant/members/:userId', async (c) => {
  */
 function credencialesDeCanal(credenciales: TenantChannelCredentials | null, canal: string) {
   return (credenciales ?? {})[canal as keyof TenantChannelCredentials] as
-    | Record<string, unknown>
-    | undefined;
+    Record<string, unknown> | undefined;
 }
 
 export function buildNormalizedChannelConfigs(
@@ -1695,17 +1707,12 @@ export function buildNormalizedChannelConfigs(
       status: fila.status,
       provider_account_id:
         typeof fila.provider_account_id === 'string' ? fila.provider_account_id : '',
-      template_name:
-        typeof cred?.template_name === 'string' ? cred.template_name : '',
-      from_number:
-        typeof cred?.from_number === 'string' ? cred.from_number : '',
-      from_address:
-        typeof cred?.from_email === 'string' ? cred.from_email : '',
+      template_name: typeof cred?.template_name === 'string' ? cred.template_name : '',
+      from_number: typeof cred?.from_number === 'string' ? cred.from_number : '',
+      from_address: typeof cred?.from_email === 'string' ? cred.from_email : '',
       /** Solo banderas: nunca los valores de las credenciales. */
       has_api_key: Boolean(apiKey),
-      has_webhook_secret: Boolean(
-        typeof cred?.webhook_secret === 'string' && cred.webhook_secret
-      ),
+      has_webhook_secret: Boolean(typeof cred?.webhook_secret === 'string' && cred.webhook_secret),
     };
   };
 
@@ -1813,10 +1820,7 @@ api.put('/tenant/channels', async (c) => {
     estadoPorCanal.set(ch, status);
 
     let providerAccountId: string | null = null;
-    if (
-      typeof raw.provider_account_id === 'string' &&
-      raw.provider_account_id.trim()
-    ) {
+    if (typeof raw.provider_account_id === 'string' && raw.provider_account_id.trim()) {
       providerAccountId = raw.provider_account_id.trim().slice(0, 120);
     }
 
@@ -1824,7 +1828,10 @@ api.put('/tenant/channels', async (c) => {
       channel: ch,
       status,
       providerAccountId,
-      credentials: mergeCredenciales(ch, raw.credentials as Record<string, unknown> | null | undefined),
+      credentials: mergeCredenciales(
+        ch,
+        raw.credentials as Record<string, unknown> | null | undefined
+      ),
     });
   }
 
@@ -1911,10 +1918,7 @@ api.post('/tenant/channels/test', async (c) => {
       ? channelRaw
       : undefined;
   if (!channel) {
-    return c.json(
-      { ok: false, error: 'Canal inválido. Debe ser whatsapp, sms o email.' },
-      400
-    );
+    return c.json({ ok: false, error: 'Canal inválido. Debe ser whatsapp, sms o email.' }, 400);
   }
 
   const testResult = await testChannelConnectivity(ctx.env, {

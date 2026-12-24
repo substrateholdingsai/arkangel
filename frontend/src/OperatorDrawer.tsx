@@ -4,6 +4,7 @@ import {
   Bot,
   CheckCircle2,
   Clock,
+  FileText,
   Gauge,
   Mic,
   MicOff,
@@ -13,13 +14,15 @@ import {
   Send,
   ShieldAlert,
   ShieldCheck,
+  Scale,
   UserCheck,
   X,
 } from 'lucide-react';
 import { Alert, Button, ChannelBadge, StatusBadge } from '@ds';
 import { api, ApiError, type CaseWorkspace, type Nom151Certificate } from './api';
 import { Nom151Modal } from './Nom151Modal';
-
+import { JudicialDocketModal } from './JudicialDocketModal';
+import { FichaDelDeudor } from './FichaDelDeudor';
 
 function formatMXN(cents: number): string {
   return (cents / 100).toLocaleString('es-MX', {
@@ -92,6 +95,8 @@ export function OperatorDrawer({
   // Constancias Digitales NOM-151-SCFI-2016
   const [nomCertificates, setNomCertificates] = useState<Nom151Certificate[]>([]);
   const [selectedNomFolio, setSelectedNomFolio] = useState<string | null>(null);
+  const [showJudicialDocket, setShowJudicialDocket] = useState(false);
+  const [showFicha, setShowFicha] = useState(false);
   const [certifyWithNom151, setCertifyWithNom151] = useState(true);
   const [issuingManualNom, setIssuingManualNom] = useState(false);
 
@@ -1121,6 +1126,16 @@ export function OperatorDrawer({
                       >
                         No Molestar (DND)
                       </Button>
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        icon={FileText}
+                        onClick={() => {
+                          setShowFicha(true);
+                        }}
+                      >
+                        Ver Ficha del Deudor
+                      </Button>
                     </div>
                   </div>
 
@@ -1230,10 +1245,19 @@ export function OperatorDrawer({
                       Constancias Digitales NOM-151 ({nomCertificates.length})
                     </h3>
                   </div>
-                   <div className="flex items-center gap-2">
-                     <button
-                       type="button"
-                       disabled={issuingManualNom}
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setShowJudicialDocket(true)}
+                      className="rounded-lg bg-sky-50 border border-sky-300 text-sky-800 hover:bg-sky-100 px-2.5 py-1 text-[11px] font-semibold flex items-center gap-1 transition-colors"
+                      title="Generar Cuaderno Judicial"
+                    >
+                      <Scale className="w-3.5 h-3.5 text-sky-700" />
+                      Cuaderno Judicial
+                    </button>
+                    <button
+                      type="button"
+                      disabled={issuingManualNom}
                       onClick={() => void certificarNotificacionManual()}
                       className="rounded-lg bg-emerald-50 border border-emerald-300 text-emerald-800 hover:bg-emerald-100 px-2.5 py-1 text-[11px] font-semibold flex items-center gap-1 transition-colors disabled:opacity-50"
                       title="Emitir constancia formal con estampado criptográfico SHA-256 según la NOM-151-SCFI-2016"
@@ -1413,6 +1437,18 @@ export function OperatorDrawer({
 
       {selectedNomFolio ? (
         <Nom151Modal folio={selectedNomFolio} onClose={() => setSelectedNomFolio(null)} />
+      ) : null}
+
+      {showJudicialDocket && ws ? (
+        <JudicialDocketModal caseId={ws.case.id} onClose={() => setShowJudicialDocket(false)} />
+      ) : null}
+
+      {showFicha && ws ? (
+        <FichaDelDeudor
+          clientId={ws.case.client_id}
+          open={showFicha}
+          onClose={() => setShowFicha(false)}
+        />
       ) : null}
     </div>
   );
