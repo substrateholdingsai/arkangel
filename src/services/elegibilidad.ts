@@ -8,6 +8,7 @@ export interface ContactEligibilityResult {
   enHorario: boolean;
   elegible: boolean;
   motivos: string[];
+  codigos: string[];
   contactos24h: number;
   maxContactos24h: number;
   doNotDisturb: number;
@@ -50,30 +51,32 @@ export async function contactEligibility(
   const contactos24h = Number(contactosRow?.total ?? 0);
 
   const motivos: string[] = [];
-  if (clientRow.do_not_disturb) motivos.push('No Molestar activo');
+  const codigos: string[] = [];
+  if (clientRow.do_not_disturb) { motivos.push('No Molestar activo'); codigos.push('DND'); }
   try {
     const sup = await ctx.env.DB.prepare(
       `SELECT id FROM comm_suppressions WHERE tenant_id = ? AND contacto = ? LIMIT 1`
     )
       .bind(ctx.tenantId, clientRow.phone)
       .first<{ id: string }>();
-    if (sup) motivos.push('Contacto en supresión');
+    if (sup) { motivos.push('Contacto en supresión'); codigos.push('SUPRESION'); }
   } catch {
     /* tabla puede no existir */
   }
-  if (await hasOpenPromise(ctx, clientRow.id)) motivos.push('Promesa abierta');
-  if (caseRow.status === 'payment_reported') motivos.push('Pago reportado');
-  if (caseRow.status === 'human') motivos.push('Caso en manos de un humano');
-  if (caseRow.status === 'paid') motivos.push('Caso pagado');
-  if (!clabe) motivos.push('Sin CLABE configurada');
-  if (!enHorario) motivos.push('Fuera de horario de contacto');
-  if (contactos24h >= config.maxContactos24h) motivos.push('Tope de contactos alcanzado');
+  if (await hasOpenPromise(ctx, clientRow.id)) { motivos.push('Promesa abierta'); codigos.push('PROMESA_ABIERTA'); }
+  if (caseRow.status === 'payment_reported') { motivos.push('Pago reportado'); codigos.push('PAGO_REPORTADO'); }
+  if (caseRow.status === 'human') { motivos.push('Caso en manos de un humano'); codigos.push('CASO_HUMANO'); }
+  if (caseRow.status === 'paid') { motivos.push('Caso pagado'); codigos.push('CASO_PAGADO'); }
+  if (!clabe) { motivos.push('Sin CLABE configurada'); codigos.push('SIN_CLABE'); }
+  if (!enHorario) { motivos.push('Fuera de horario de contacto'); codigos.push('FUERA_HORARIO'); }
+  if (contactos24h >= config.maxContactos24h) { motivos.push('Tope de contactos alcanzado'); codigos.push('TOPE_CONTACTOS'); }
 
   const elegible = motivos.length === 0;
   return {
     enHorario,
     elegible,
     motivos,
+    codigos,
     contactos24h,
     maxContactos24h: config.maxContactos24h,
     doNotDisturb: clientRow.do_not_disturb ?? 0,

@@ -27,6 +27,28 @@ export async function handleScheduled(
     try {
       const ctx = await resolveTenantContext(env, { tenantId: tenant.id });
       const date = todayIso(ctx.config.tz);
+
+      // Pausa por pago reportado: vencida, pasa a human
+      const pausaHoras = Number(
+        (env as unknown as Record<string, string | undefined>).PAUSA_PAGO_REPORTADO_H ?? 72
+      );
+      const reported = await ctx.env.DB.prepare(
+        `SELECT id, pago_reportado_at FROM cases WHERE tenant_id = ? AND status = 'payment_reported' AND pago_reportado_at IS NOT NULL`
+      )
+        .bind(ctx.tenantId)
+        .all<{ id: string; pago_reportado_at: string }>();
+      for (const c of reported.results ?? []) {
+        const desde = new Date(c.pago_reportado_at).getTime();
+        if (!desde || Date.now() - desde < pausaHoras * 3600 * 1000) continue;
+        const { updateCase } = await import('../services/casos');
+        await updateCase(ctx, c.id, { status: 'human' });
+        await logEvent(ctx, 'pago.pausa_terminada', {
+          caseId: c.id,
+          clientId: null,
+          payload: { desde: c.pago_reportado_at },
+        });
+      }
+
       await reviewPromises(ctx, scheduledTime);
 
       log.info('Cron 6AM ejecutado', {

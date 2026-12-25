@@ -605,7 +605,9 @@ mcp.post('/', async (c) => {
           const caseRow = await ctx.env.DB.prepare(
             `SELECT * FROM cases WHERE tenant_id = ? AND id = ? LIMIT 1`
           ).bind(ctx.tenantId, caseIdArg).first();
-          if (caseRow) {
+          if (!caseRow) {
+            return jsonRpcResponse(id, { error: { code: -32604, message: 'Caso no encontrado' } }, 404);
+          }
             const clientRow = await ctx.env.DB.prepare(
               `SELECT * FROM clients WHERE tenant_id = ? AND id = ? LIMIT 1`
             ).bind(ctx.tenantId, caseRow.client_id).first();
@@ -616,8 +618,8 @@ mcp.post('/', async (c) => {
               `SELECT due_date FROM debts WHERE tenant_id = ? AND client_id = ? AND status IN ('pending','promised') ORDER BY due_date ASC LIMIT 1`
             ).bind(ctx.tenantId, caseRow.client_id).first();
             const c24 = await ctx.env.DB.prepare(
-              `SELECT COUNT(*) AS total FROM messages WHERE tenant_id = ? AND client_id = ? AND direction = 'outbound' AND created_at > datetime('now', '-24 hours')`
-            ).bind(ctx.tenantId, caseRow.client_id).first();
+              `SELECT COUNT(*) AS total FROM messages WHERE tenant_id = ? AND client_id = ? AND direction = 'outbound' AND created_at >= ?`
+            ).bind(ctx.tenantId, caseRow.client_id, new Date(Date.now() - 24 * 3600 * 1000).toISOString()).first();
             clienteId = clientRow?.id ?? caseIdArg;
             clienteNombre = clientRow?.name ?? '';
             telefono = clientRow?.phone ?? null;
@@ -626,7 +628,6 @@ mcp.post('/', async (c) => {
             fechaVencimiento = debts?.due_date ?? null;
             contactos24h = Number(c24?.total ?? 0);
             contrato = contractRow ?? null;
-          }
         }
 
         const resultadoMotor = evaluarMensaje({

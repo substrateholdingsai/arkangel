@@ -14,15 +14,31 @@ export interface PromiseInput {
   source?: string;
 }
 
-export async function recordPromise(ctx: TenantContext, input: PromiseInput): Promise<void> {
+export async function recordPromise(ctx: TenantContext, input: PromiseInput): Promise<boolean> {
   const tz = ctx.config?.tz ?? 'America/Mexico_City';
   if (input.amountCents <= 0) {
     await updateCase(ctx, input.caseId, { status: 'human' });
-    return;
+    return false;
   }
   if (input.promisedDate && input.promisedDate < todayIso(tz)) {
     await updateCase(ctx, input.caseId, { status: 'human' });
-    return;
+    return false;
+  }
+  // Reemplaza promesas abiertas anteriores del mismo cliente
+  const existentes = await ctx.env.DB.prepare(
+    `SELECT id, case_id FROM promises WHERE tenant_id = ? AND client_id = ? AND status = 'open'`
+  )
+    .bind(ctx.tenantId, input.clientId)
+    .all<{ id: string; case_id: string }>();
+  for (const p of existentes.results ?? []) {
+    await ctx.env.DB.prepare(`UPDATE promises SET status = 'cancelled' WHERE tenant_id = ? AND id = ?`)
+      .bind(ctx.tenantId, p.id)
+      .run();
+    await logEvent(ctx, 'promesa.cancelada', {
+      caseId: p.case_id,
+      clientId: input.clientId,
+      payload: { motivo: 'reemplazada' },
+    });
   }
   await ctx.env.DB.prepare(
     `INSERT INTO promises (id, tenant_id, case_id, client_id, amount_cents, promised_date, confidence, status, source, created_at)
@@ -56,6 +72,8 @@ export async function recordPromise(ctx: TenantContext, input: PromiseInput): Pr
   )
     .bind(ctx.tenantId, input.caseId)
     .run();
+
+  return true;
 }
 
 export async function hasOpenPromise(ctx: TenantContext, clientId: string): Promise<boolean> {
@@ -124,9 +142,19 @@ export async function reviewPromises(ctx: TenantContext, now: Date = new Date())
         )
           .bind(ctx.tenantId, p.client_id)
           .first<{ id: string; status: string }>();
-        if (latestCase && latestCase.status !== 'payment_reported') {
+      if (latestCase && latestCase.status !== 'payment_reported') {
           await updateCase(ctx, latestCase.id, { status: 'human' });
         }
+        // deudas promised -> pending
+        const debts = await ctx.env.DB.prepare(
+          `SELECT id FROM debts WHERE tenant_id = ? AND client_id = ? AND status = 'promised'`
+        ).bind(ctx.tenantId, p.client_id).all<{ id: string }>();
+        for (const d of debts.results ?? []) await markDebtStatus(ctx, d.id, 'pending');
+        await logEvent(ctx, 'promesa.cancelada', {
+          caseId: p.case_id,
+          clientId: p.client_id,
+          payload: { motivo: 'sin_fecha' },
+        });
       }
       continue;
     }

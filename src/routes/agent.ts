@@ -207,7 +207,7 @@ async function handleRealtimeClassify(c: Context<{ Bindings: Env; Variables: Aut
     } else if (recommendedAction === 'record_promise') {
       const promisedDate = classification.fechaPrometida ?? todayIso(ctx.config.tz);
       const promisedAmount = classification.montoPrometidoCents ?? caseItem.amount_cents;
-      await recordPromise(ctx, {
+      const guardada = await recordPromise(ctx, {
         tenantId: ctx.tenantId,
         caseId: caseItem.id,
         clientId: caseItem.client_id,
@@ -216,12 +216,17 @@ async function handleRealtimeClassify(c: Context<{ Bindings: Env; Variables: Aut
         confidence: classification.confidence,
         source: 'ai',
       });
-      const debts = await listPendingDebts(ctx, caseItem.client_id);
-      for (const debt of debts) {
-        await markDebtStatus(ctx, debt.id, 'promised');
+      if (guardada) {
+        const debts = await listPendingDebts(ctx, caseItem.client_id);
+        for (const debt of debts) {
+          await markDebtStatus(ctx, debt.id, 'promised');
+        }
+        await updateCase(ctx, caseItem.id, { status: 'promised' });
+        newCaseStatus = 'promised';
+      } else {
+        await updateCase(ctx, caseItem.id, { status: 'human' });
+        newCaseStatus = 'human';
       }
-      await updateCase(ctx, caseItem.id, { status: 'promised' });
-      newCaseStatus = 'promised';
     }
   }
 

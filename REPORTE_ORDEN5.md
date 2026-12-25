@@ -86,3 +86,26 @@ Informe de aceptación de la Orden 5 (dinero del deudor, cuaderno judicial, conf
 - 5b: src/routes/mcp.ts � mensajes por client_id con texto y permisos; notas internas.
 - 5c: src/routes/mcp.ts, src/services/metricas.ts � default y l�mites por zona del tenant.
 - 5d: src/routes/mcp.ts � preview_message con datos reales del caso; sin caseId "evaluado solo por contenido".
+## Orden 5f — Ninguna conversación se queda sin seguimiento
+
+- 1a/1b: tests/order5fSeguimiento.test.ts y tests/pagosCobre.test.ts actualizados.
+- 2a: src/routes/api.ts action 'paid' crea payment manual_operator y promesas kept; doble clic no duplica.
+- 2b: src/services/pagos.ts si liquida todo, promesas abiertas quedan kept.
+- 2c: src/services/pagos.ts paid_at normalizado a UTC ISO; fecha inválida no lanza.
+- 3a: src/services/promesas.ts recordPromise devuelve boolean; inbound.ts, agent.ts, a2a.ts solo marcan promised si guardó.
+- 3b: src/services/promesas.ts reviewPromises cancela sin fecha con evento promesa.cancelada motivo sin_fecha y deudas a pending.
+- 3c: src/services/promesas.ts recordPromise cancela promesa anterior con evento promesa.cancelada motivo reemplazada.
+- 4a: src/services/casos.ts upsertCase hereda payment_reported/human.
+- 4b: src/cron/manana.ts revisa pausa 72h antes de salidas tempranas; consumidor.ts ya no la revisa.
+- 5a: src/orquestacion/consumidor.ts usa contactEligibility de src/services/elegibilidad.ts con códigos por motivo.
+- 5b: src/routes/mcp.ts preview_message caso inexistente → Caso no encontrado; contactos 24h con ISO.
+- 5c: panel filasRevision (ingesta) con línea y motivo.
+- 5d: panel muestra 409 no_molestar_activo en claro y botón quitar solo con legal:config.
+- 5e: reporte guardado en UTF-8; sección FASE 2 corregida.
+- 2g/5f: Antes del deploy: cron recorre todos los despachos activos; los que tengan cron_auto_fire = 1 dispararán solos.
+
+## Antes del deploy
+- Ejecutar migraciones 0023/0024.
+- Verificar cron_auto_fire por tenant.
+- Confirmar CLABE de cobro configurada.
+- Revisar permisos legal:config para operadores.

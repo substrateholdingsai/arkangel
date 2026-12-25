@@ -52,6 +52,21 @@ export async function reconcilePayment(
   const trackingKey = input.trackingKey?.trim() || null;
   const amountCents = Math.max(0, Math.round(input.amountCents));
 
+  // Normalizar paid_at a UTC ISO
+  let paidAtIso = nowIso();
+  if (input.paidAt) {
+    const parsed = new Date(input.paidAt);
+    if (!Number.isNaN(parsed.getTime())) {
+      paidAtIso = parsed.toISOString();
+    } else {
+      await logEvent(ctx, 'pago.fecha_invalida', {
+        clientId: null,
+        payload: { paidAt: input.paidAt },
+      });
+      paidAtIso = nowIso();
+    }
+  }
+
   if (amountCents <= 0) {
     return {
       status: 'unmatched',
@@ -300,7 +315,7 @@ export async function reconcilePayment(
       amountCents,
       input.source,
       trackingKey,
-      input.paidAt ?? nowIso(),
+      paidAtIso,
       nowIso()
     )
   );
@@ -359,6 +374,14 @@ export async function reconcilePayment(
     .first<{ total: number }>();
   remainingCents = Number(openDebtsAfter?.total ?? 0);
   fullyPaid = remainingCents === 0;
+
+  if (fullyPaid) {
+    await ctx.env.DB.prepare(
+      `UPDATE promises SET status = 'kept' WHERE tenant_id = ? AND client_id = ? AND status = 'open'`
+    )
+      .bind(ctx.tenantId, clientId)
+      .run();
+  }
 
   // Si fue pago parcial, sincronizamos el contrato
   if (!fullyPaid && remainingCents > 0) {

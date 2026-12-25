@@ -168,7 +168,7 @@ export async function handleInbound(env: Env, inbound: InboundMessage): Promise<
 
     case 'promete': {
       const promised = classification.montoPrometidoCents ?? amountCents;
-      await recordPromise(ctx, {
+      const guardada = await recordPromise(ctx, {
         tenantId: ctx.tenantId,
         caseId,
         clientId: client.id,
@@ -177,8 +177,12 @@ export async function handleInbound(env: Env, inbound: InboundMessage): Promise<
         confidence: classification.confidence,
         source: classification.source,
       });
-      for (const debt of debts) await markDebtStatus(ctx, debt.id, 'promised');
-      await updateCase(ctx, caseId, { status: 'promised' });
+      if (guardada) {
+        for (const debt of debts) await markDebtStatus(ctx, debt.id, 'promised');
+        await updateCase(ctx, caseId, { status: 'promised' });
+      } else {
+        await updateCase(ctx, caseId, { status: 'human' });
+      }
       replied = await reply(
         env,
         ctx,

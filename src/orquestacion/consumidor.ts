@@ -14,7 +14,6 @@ import { getContractByClient } from '../services/contratos';
 import { listPendingDebts } from '../services/deudas';
 import { logEvent } from '../services/eventos';
 import { reintentarEnvioAlegra } from '../contabilidad/sendToAlegra';
-import { hasOpenPromise } from '../services/promesas';
 import { acquireClientLock, releaseClientLock } from '../durable/call-lock';
 import { resolveTenantContext } from '../tenancy/context';
 import type { TenantContext } from '../tenancy/types';
@@ -88,30 +87,6 @@ export async function processCase(
     return;
   }
 
-  // Pausa por "ya pagó" reportado por el deudor: no se envía mientras dure la
-  // pausa (default 72 h). Transcurrida, el caso vuelve a 'human' y el
-  // operador decide si se retoma.
-  if (collectionCase.status === 'payment_reported') {
-    const pausaHoras = Number(
-      (ctx.env as unknown as Record<string, string | undefined>).PAUSA_PAGO_REPORTADO_H ?? 72
-    );
-    const desde = collectionCase.pagoReportadoAt ? new Date(collectionCase.pagoReportadoAt).getTime() : 0;
-    const expirado = !desde || Date.now() - desde >= pausaHoras * 3600 * 1000;
-    if (!expirado) {
-      tracer.endSpan(log, { skipped: true, status: 'payment_reported' });
-      return;
-    }
-    await updateCase(ctx, collectionCase.id, { status: 'human' });
-    await logEvent(ctx, 'pago.pausa_terminada', {
-      caseId: collectionCase.id,
-      clientId: collectionCase.client_id,
-      payload: { desde: collectionCase.pagoReportadoAt ?? null },
-    });
-    // Continúa como caso humano: no se envía automáticamente.
-    tracer.endSpan(log, { skipped: true, status: 'human' });
-    return;
-  }
-
   const client = await getClient(ctx, collectionCase.client_id);
   if (!client) {
     log.warn('Cliente no encontrado', {
@@ -122,24 +97,31 @@ export async function processCase(
     return;
   }
 
-  if (client.do_not_disturb) {
+  const { contactEligibility } = await import('../services/elegibilidad');
+  const eleg = await contactEligibility(ctx, collectionCase.id);
+  if (eleg.codigos.includes('PROMESA_ABIERTA')) {
+    await updateCase(ctx, collectionCase.id, { status: 'promised' });
+    tracer.endSpan(log, { promised: true });
+    return;
+  }
+  if (eleg.codigos.includes('DND')) {
     await updateCase(ctx, collectionCase.id, { status: 'human' });
     await logEvent(ctx, 'cobranza.dnd', { caseId: collectionCase.id, clientId: client.id });
     tracer.endSpan(log, { dnd: true });
     return;
   }
-
-  if (await hasOpenPromise(ctx, client.id)) {
-    await updateCase(ctx, collectionCase.id, { status: 'promised' });
-    tracer.endSpan(log, { promised: true });
-    return;
-  }
-
-  const contratoClabe = (await getContractByClient(ctx, client.id))?.clabe || ctx.tenant?.clabe_cobro || null;
-  if (!contratoClabe) {
+  if (eleg.codigos.includes('SIN_CLABE')) {
     await updateCase(ctx, collectionCase.id, { status: 'human' });
     await logEvent(ctx, 'cobranza.sin_clabe', { caseId: collectionCase.id, clientId: client.id });
     tracer.endSpan(log, { skipped: true, reason: 'sin_clabe' });
+    return;
+  }
+  if (eleg.codigos.includes('FUERA_HORARIO')) {
+    tracer.endSpan(log, { deferred: true, reason: 'outside_window' });
+    throw new DeferredError('Fuera de la ventana legal de contacto', 1800);
+  }
+  if (eleg.codigos.includes('SUPRESION') || eleg.codigos.includes('TOPE_CONTACTOS')) {
+    tracer.endSpan(log, { skipped: true, reason: 'no_envio' });
     return;
   }
 

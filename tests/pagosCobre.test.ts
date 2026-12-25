@@ -52,7 +52,7 @@ class FakePaymentD1 {
     },
   ];
   events: Array<{ type: string; payload: string }> = [];
-  payments: Array<{ id: string; tenant_id: string; tracking_key: string | null }> = [];
+  payments: Array<{ id: string; tenant_id: string; amount_cents: number; tracking_key: string | null; source: string }> = [];
   messages: unknown[] = [];
 
   prepare = (sql: string) => {
@@ -98,6 +98,18 @@ class FakePaymentD1 {
   }
 
   exec(sql: string, args: unknown[]): void {
+    if (sql.startsWith('UPDATE debts SET amount_cents = CASE')) {
+      const d = this.debts.find((row) => row.id === args[5]);
+      if (d) {
+        const payment = Number(args[0]);
+        if (Number(d.amount_cents) <= payment) {
+          d.amount_cents = 0;
+          d.status = 'paid';
+        } else {
+          d.amount_cents = Number(d.amount_cents) - payment;
+        }
+      }
+    }
     if (sql.startsWith('UPDATE debts SET status = ?')) {
       const d = this.debts.find((row) => row.id === args[3]);
       if (d) d.status = String(args[0]);
@@ -106,13 +118,13 @@ class FakePaymentD1 {
       const c = this.cases.find((row) => row.id === args[2]);
       if (c) c.status = 'paid';
     }
-    if (sql.startsWith("UPDATE promises SET status = 'fulfilled'")) {
+    if (sql.startsWith("UPDATE promises SET status = 'kept'")) {
       for (const p of this.promises) {
-        if (p.client_id === args[1]) p.status = 'fulfilled';
+        if (p.client_id === args[1]) p.status = 'kept';
       }
     }
     if (sql.startsWith('INSERT INTO payments')) {
-      this.payments.push({ id: String(args[0]), tenant_id: String(args[1]), tracking_key: args[6] as string | null });
+      this.payments.push({ id: String(args[0]), tenant_id: String(args[1]), amount_cents: Number(args[4]), tracking_key: args[6] as string | null, source: String(args[5]) });
     }
     if (sql.startsWith('INSERT INTO events')) {
       this.events.push({ type: String(args[2]), payload: String(args[5] ?? '') });

@@ -61,7 +61,7 @@ import { listAudit, registrarViolaciones, resumenCumplimiento } from '../service
 import { dailyMetrics } from '../services/metricas';
 import { parsePaymentCsv, reconcilePayment, reconcilePaymentBatch } from '../services/pagos';
 import { recordPromise } from '../services/promesas';
-import { todayIso } from '../services/db';
+import { todayIso, nowIso } from '../services/db';
 import { dispararHoy } from '../orquestacion/disparador';
 import { getEnabledChannels } from '../tenancy/channels';
 import {
@@ -616,8 +616,27 @@ api.post('/cases/:id/resolve', async (c) => {
   }
 
   if (action === 'paid') {
+    if (item.status === 'paid') {
+      return c.json({ ok: true, status: 'paid' });
+    }
+    const debts = await listPendingDebts(ctx, item.client_id);
+    const total = debts.reduce((s, d) => s + d.amount_cents, 0);
+    if (total > 0) {
+      const payId = (await import('../services/db')).newId('pay');
+      await ctx.env.DB.prepare(
+        `INSERT INTO payments (id, tenant_id, client_id, case_id, amount_cents, source, tracking_key, paid_at, created_at)
+         VALUES (?, ?, ?, ?, ?, 'manual_operator', NULL, ?, ?)`
+      )
+        .bind(payId, ctx.tenantId, item.client_id, item.id, total, nowIso(), nowIso())
+        .run();
+    }
     for (const debt of debts) await markDebtStatus(ctx, debt.id, 'paid');
     await updateCase(ctx, item.id, { status: 'paid' });
+    await ctx.env.DB.prepare(
+      "UPDATE promises SET status = 'kept' WHERE tenant_id = ? AND client_id = ? AND status = 'open'"
+    )
+      .bind(ctx.tenantId, item.client_id)
+      .run();
     await logEvent(ctx, 'operador.pago_confirmado', {
       caseId: item.id,
       clientId: item.client_id,

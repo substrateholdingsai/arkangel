@@ -636,7 +636,7 @@ async function createA2AAgreement(
     .run();
 
   // Vincular a promesas de pago para alimentar las métricas y la contabilidad
-  await recordPromise(ctx, {
+  const guardadaPromesa = await recordPromise(ctx, {
     tenantId: ctx.tenantId,
     caseId: caseRow.id,
     clientId: caseRow.client_id,
@@ -645,6 +645,13 @@ async function createA2AAgreement(
     confidence: 0.95,
     source: `a2a:${agentId}`,
   });
+  if (guardadaPromesa) {
+    const { listPendingDebts, markDebtStatus } = await import('./deudas');
+    const { updateCase } = await import('./casos');
+    const debts = await listPendingDebts(ctx, caseRow.client_id);
+    for (const debt of debts) await markDebtStatus(ctx, debt.id, 'promised');
+    await updateCase(ctx, caseRow.id, { status: 'promised' });
+  }
 
   logger.info('Convenio A2A formalizado exitosamente entre agentes', {
     agreementId,

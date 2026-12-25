@@ -60,12 +60,25 @@ export interface CaseInput {
 
 /** Crea el caso del día. Si ya existe para el cliente, actualiza montos y score. */
 export async function upsertCase(ctx: TenantContext, input: CaseInput): Promise<CollectionCase> {
+  // Heredar estado de pausa/humano del caso más reciente del cliente
+  const prev = await ctx.env.DB.prepare(
+    `SELECT status, pago_reportado_at FROM cases WHERE tenant_id = ? AND client_id = ? AND case_date < ? ORDER BY case_date DESC, updated_at DESC LIMIT 1`
+  )
+    .bind(ctx.tenantId, input.clientId, input.caseDate)
+    .first<{ status: string; pago_reportado_at: string | null }>();
+  let inheritStatus = 'ready';
+  let inheritPaidAt: string | null = null;
+  if (prev && (prev.status === 'payment_reported' || prev.status === 'human')) {
+    inheritStatus = prev.status;
+    inheritPaidAt = prev.pago_reportado_at ?? null;
+  }
+
   const id = newId('cas');
   const timestamp = nowIso();
 
   await ctx.env.DB.prepare(
-    `INSERT INTO cases (id, tenant_id, case_date, client_id, debt_id, name, phone, email, amount_cents, status, score, score_band, channel_state, source, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'ready', ?, ?, '{}', ?, ?, ?)
+    `INSERT INTO cases (id, tenant_id, case_date, client_id, debt_id, name, phone, email, amount_cents, status, score, score_band, channel_state, source, pago_reportado_at, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '{}', ?, ?, ?, ?)
      ON CONFLICT(tenant_id, client_id, case_date) DO UPDATE SET
        amount_cents = excluded.amount_cents,
        name = excluded.name,
@@ -74,6 +87,8 @@ export async function upsertCase(ctx: TenantContext, input: CaseInput): Promise<
        debt_id = excluded.debt_id,
        score = excluded.score,
        score_band = excluded.score_band,
+       status = cases.status,
+       pago_reportado_at = cases.pago_reportado_at,
        updated_at = excluded.updated_at`
   )
     .bind(
@@ -86,9 +101,11 @@ export async function upsertCase(ctx: TenantContext, input: CaseInput): Promise<
       input.phone,
       input.email,
       input.amountCents,
+      inheritStatus,
       input.score,
       input.scoreBand,
       input.source,
+      inheritPaidAt,
       timestamp,
       timestamp
     )
